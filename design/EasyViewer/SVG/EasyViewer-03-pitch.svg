@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 03 双孔中心距</title>
+  <desc id="desc">连接板的两个孔心用亮色线段相连，标出中心距。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#263b55"/>
+      <stop offset="50%" stop-color="#152942"/>
+      <stop offset="100%" stop-color="#061126"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#546c88" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#546c88" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#030d34" flood-opacity="0.24"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="212" y1="327" x2="741" y2="790">
+      <stop offset="0%" stop-color="#72fff1"/>
+      <stop offset="50%" stop-color="#21d9d5"/>
+      <stop offset="100%" stop-color="#0c92ab"/>
+    </linearGradient>
+    <linearGradient id="wall" gradientUnits="userSpaceOnUse" x1="156" y1="397" x2="848" y2="688">
+      <stop offset="0%" stop-color="#0c586c"/>
+      <stop offset="20%" stop-color="#13a1ad"/>
+      <stop offset="41%" stop-color="#0a718d"/>
+      <stop offset="76%" stop-color="#08728b"/>
+      <stop offset="100%" stop-color="#14b5bb"/>
+    </linearGradient>
+    <linearGradient id="inside" gradientUnits="userSpaceOnUse" x1="0" y1="-81" x2="0" y2="0">
+      <stop offset="0%" stop-color="#03112b"/>
+      <stop offset="100%" stop-color="#134f66"/>
+    </linearGradient>
+    <linearGradient id="measure" gradientUnits="userSpaceOnUse" x1="324" y1="585" x2="700" y2="369">
+      <stop offset="0%" stop-color="#ff961a"/>
+      <stop offset="100%" stop-color="#ffcc38"/>
+    </linearGradient>
+    <clipPath id="bore-left"><ellipse cx="0" cy="0" rx="100" ry="80" fill="#ffffff"/></clipPath>
+    <clipPath id="bore-right"><ellipse cx="0" cy="0" rx="100" ry="80" fill="#ffffff"/></clipPath>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <path d="M165 563 L861 358 V472 C861 529 831 563 773 596 L446 785 C330 852 165 791 165 677 Z" fill="url(#wall)"/>
+    <path d="M252 442 L580 253 C697 185 861 248 861 358 C861 407 831 450 773 482 L446 671 C330 738 165 677 165 563 C165 513 195 474 252 442 Z" fill="url(#body)"/>
+    <path d="M165 563 C165 677 330 738 446 671 L773 482 C831 450 861 407 861 358" fill="none" stroke="#b6fff7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
+    <g transform="translate(0 -4)">
+      <g transform="translate(345 563)">
+        <ellipse cx="0" cy="3" rx="100" ry="81" fill="#a8fffa" opacity=".69"/>
+        <g clip-path="url(#bore-left)">
+          <ellipse cx="0" cy="0" rx="102" ry="82" fill="url(#inside)"/>
+          <ellipse cx="0" cy="78" rx="100" ry="80" fill="#06172e"/>
+        </g>
+      </g>
+      <g transform="translate(680 370)">
+        <ellipse cx="0" cy="3" rx="100" ry="81" fill="#a8fffa" opacity=".69"/>
+        <g clip-path="url(#bore-right)">
+          <ellipse cx="0" cy="0" rx="102" ry="82" fill="url(#inside)"/>
+          <ellipse cx="0" cy="78" rx="100" ry="80" fill="#06172e"/>
+        </g>
+      </g>
+    </g>
+    <g id="dimension">
+      <path d="M345 559 L680 366" fill="none" stroke="#08223b" stroke-width="53" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M345 559 L680 366" fill="none" stroke="url(#measure)" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="345" cy="559" r="36" fill="#ffa41c"/>
+      <circle cx="680" cy="366" r="36" fill="#ffcb36"/>
+    </g>
+  </g>
+  <g id="compact" display="none">
+    <path d="M165 563 L861 358 V472 C861 529 831 563 773 596 L446 785 C330 852 165 791 165 677 Z" fill="url(#wall)"/>
+    <path d="M252 442 L580 253 C697 185 861 248 861 358 C861 407 831 450 773 482 L446 671 C330 738 165 677 165 563 C165 513 195 474 252 442 Z" fill="url(#body)"/>
+    <path d="M165 563 C165 677 330 738 446 671 L773 482 C831 450 861 407 861 358" fill="none" stroke="#b6fff7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
+    <g transform="translate(0 -4)">
+      <g transform="translate(345 563)">
+        <ellipse cx="0" cy="3" rx="100" ry="81" fill="#a8fffa" opacity=".69"/>
+        <g clip-path="url(#bore-left)">
+          <ellipse cx="0" cy="0" rx="102" ry="82" fill="url(#inside)"/>
+          <ellipse cx="0" cy="78" rx="100" ry="80" fill="#06172e"/>
+        </g>
+      </g>
+      <g transform="translate(680 370)">
+        <ellipse cx="0" cy="3" rx="100" ry="81" fill="#a8fffa" opacity=".69"/>
+        <g clip-path="url(#bore-right)">
+          <ellipse cx="0" cy="0" rx="102" ry="82" fill="url(#inside)"/>
+          <ellipse cx="0" cy="78" rx="100" ry="80" fill="#06172e"/>
+        </g>
+      </g>
+    </g>
+    <g>
+      <path d="M345 559 L680 366" fill="none" stroke="#08223b" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M345 559 L680 366" fill="none" stroke="url(#measure)" stroke-width="47" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="345" cy="559" r="52" fill="#ffa41c"/>
+      <circle cx="680" cy="366" r="52" fill="#ffcb36"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 07 卡尺外径</title>
+  <desc id="desc">量爪贴住圆形零件两侧，蓝色圆周表示被测外径。</desc>
+  <path id="tile" d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="#FFFFFF" stroke="#D8DFE8" stroke-width="4"/>
+  <g transform="translate(512 504) scale(0.94) translate(-512 -504)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g id="regular">
+      <circle cx="497" cy="584" r="183" stroke="#0A69F5" stroke-width="38" fill="none"/>
+      <circle cx="497" cy="584" r="70" stroke="#17263B" stroke-width="33" fill="none"/>
+      <path d="M206 258 H825 M276 258 V650 L217 591 M718 221 V650 L777 591" stroke="#17263B" stroke-width="38"/>
+      <path d="M391 258 V299 M497 258 V316 M603 258 V299" stroke="#17263B" stroke-width="31"/>
+    </g>
+    <g id="compact" display="none">
+      <circle cx="497" cy="584" r="173" stroke="#0A69F5" stroke-width="53" fill="none"/>
+      <path d="M206 258 H825 M276 258 V650 L217 591 M718 221 V650 L777 591" stroke="#17263B" stroke-width="58"/>
+    </g>
+  </g>
+</svg>

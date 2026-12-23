@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 06 螺母内径</title>
+  <desc id="desc">从正面看六角螺母，斜向的双箭头标出孔径。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#454855"/>
+      <stop offset="50%" stop-color="#232531"/>
+      <stop offset="100%" stop-color="#12131d"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#7f8494" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#7f8494" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#030d34" flood-opacity="0.24"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="cap" gradientUnits="userSpaceOnUse" x1="411" y1="178" x2="600" y2="741">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#e7eef7"/>
+      <stop offset="100%" stop-color="#bccada"/>
+    </linearGradient>
+    <linearGradient id="wall" gradientUnits="userSpaceOnUse" x1="218" y1="560" x2="807" y2="656">
+      <stop offset="0%" stop-color="#aab9cb"/>
+      <stop offset="46%" stop-color="#8195ae"/>
+      <stop offset="54%" stop-color="#70839c"/>
+      <stop offset="100%" stop-color="#51627f"/>
+    </linearGradient>
+    <linearGradient id="inner" gradientUnits="userSpaceOnUse" x1="491" y1="335" x2="509" y2="655">
+      <stop offset="0%" stop-color="#586981"/>
+      <stop offset="100%" stop-color="#bcc9da"/>
+    </linearGradient>
+    <linearGradient id="bore" gradientUnits="userSpaceOnUse" x1="512" y1="324" x2="512" y2="677">
+      <stop offset="0%" stop-color="#141520"/>
+      <stop offset="100%" stop-color="#343b4c"/>
+    </linearGradient>
+    <linearGradient id="diameter" gradientUnits="userSpaceOnUse" x1="336" y1="512" x2="678" y2="512">
+      <stop offset="0%" stop-color="#ff9f1a"/>
+      <stop offset="100%" stop-color="#ffcf4b"/>
+    </linearGradient>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <g transform="translate(0 43)">
+      <path d="M474.53 184.09 Q512 163 549.47 184.09 L760.53 302.91 Q798 324 798 367 L798 602 Q798 645 760.53 666.09 L549.47 784.91 Q512 806 474.53 784.91 L263.47 666.09 Q226 645 226 602 L226 367 Q226 324 263.47 302.91 Z" fill="url(#wall)"/>
+    </g>
+    <path d="M474.53 184.09 Q512 163 549.47 184.09 L760.53 302.91 Q798 324 798 367 L798 602 Q798 645 760.53 666.09 L549.47 784.91 Q512 806 474.53 784.91 L263.47 666.09 Q226 645 226 602 L226 367 Q226 324 263.47 302.91 Z" fill="url(#cap)"/>
+    <circle cx="512" cy="484" r="185" fill="url(#inner)"/>
+    <circle cx="512" cy="501" r="168" fill="url(#bore)"/>
+    <g transform="rotate(-40 512 501)">
+      <path d="M412 501 H612" fill="none" stroke="url(#diameter)" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M361.69 505.67 Q354 501 361.69 496.33 L448.31 443.67 Q456 439 456 448 L456 554 Q456 563 448.31 558.33 Z" fill="url(#diameter)"/>
+      <path d="M662.31 505.67 Q670 501 662.31 496.33 L575.69 443.67 Q568 439 568 448 L568 554 Q568 563 575.69 558.33 Z" fill="url(#diameter)"/>
+    </g>
+  </g>
+  <g id="compact" display="none">
+    <g transform="translate(0 43)">
+      <path d="M474.53 184.09 Q512 163 549.47 184.09 L760.53 302.91 Q798 324 798 367 L798 602 Q798 645 760.53 666.09 L549.47 784.91 Q512 806 474.53 784.91 L263.47 666.09 Q226 645 226 602 L226 367 Q226 324 263.47 302.91 Z" fill="url(#wall)"/>
+    </g>
+    <path d="M474.53 184.09 Q512 163 549.47 184.09 L760.53 302.91 Q798 324 798 367 L798 602 Q798 645 760.53 666.09 L549.47 784.91 Q512 806 474.53 784.91 L263.47 666.09 Q226 645 226 602 L226 367 Q226 324 263.47 302.91 Z" fill="url(#cap)"/>
+    <circle cx="512" cy="484" r="198" fill="url(#inner)"/>
+    <circle cx="512" cy="501" r="189" fill="url(#bore)"/>
+    <g transform="rotate(-40 512 501)">
+      <path d="M412 501 H612" fill="none" stroke="url(#diameter)" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M361.69 505.67 Q354 501 361.69 496.33 L448.31 443.67 Q456 439 456 448 L456 554 Q456 563 448.31 558.33 Z" fill="url(#diameter)"/>
+      <path d="M662.31 505.67 Q670 501 662.31 496.33 L575.69 443.67 Q568 439 568 448 L568 554 Q568 563 575.69 558.33 Z" fill="url(#diameter)"/>
+    </g>
+  </g>
+</svg>

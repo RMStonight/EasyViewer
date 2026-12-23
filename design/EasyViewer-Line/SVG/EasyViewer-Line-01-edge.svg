@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 01 棱边测距</title>
+  <desc id="desc">在轴测立方体上选取一条棱，用两个圆点标出端点。</desc>
+  <path id="tile" d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="#FFFFFF" stroke="#D8DFE8" stroke-width="4"/>
+  <g transform="translate(512 504) scale(0.94) translate(-512 -504)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g id="regular">
+      <path d="M512 806 L248 655 V353 L512 202 L776 353 V655 M248 353 L512 504 L776 353 M512 504 V806" stroke="#17263B" stroke-width="37"/>
+      <path d="M512 806 L776 655" stroke="#0A69F5" stroke-width="41"/>
+      <circle cx="512" cy="806" r="35" stroke="#0A69F5" stroke-width="31" fill="#FFFFFF"/>
+      <circle cx="776" cy="655" r="35" stroke="#0A69F5" stroke-width="31" fill="#FFFFFF"/>
+    </g>
+    <g id="compact" display="none">
+      <path d="M512 806 L248 655 V353 L512 202 L776 353 V655 M248 353 L512 504 L776 353 M512 504 V806" stroke="#17263B" stroke-width="57"/>
+      <path d="M512 806 L776 655" stroke="#0A69F5" stroke-width="62"/>
+      <circle cx="512" cy="806" r="62" fill="#0A69F5"/>
+      <circle cx="776" cy="655" r="62" fill="#0A69F5"/>
+    </g>
+  </g>
+</svg>

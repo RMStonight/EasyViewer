@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 02 视野刻度</title>
+  <desc id="desc">用立方体做瞳孔，沿下眼睑排布测量刻度。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#f6f9fc"/>
+      <stop offset="100%" stop-color="#e0e7ef"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#24395e" flood-opacity="0.16"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="iris" gradientUnits="userSpaceOnUse" x1="496" y1="357" x2="536" y2="692">
+      <stop offset="0%" stop-color="#15c6f6"/>
+      <stop offset="50%" stop-color="#1177f4"/>
+      <stop offset="100%" stop-color="#1842cf"/>
+    </linearGradient>
+    <linearGradient id="iris-side" gradientUnits="userSpaceOnUse" x1="545" y1="468" x2="639" y2="657">
+      <stop offset="0%" stop-color="#1066ec"/>
+      <stop offset="100%" stop-color="#131b9a"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="348" y1="256" x2="642" y2="766">
+      <stop offset="0%" stop-color="#193974"/>
+      <stop offset="100%" stop-color="#0e1a44"/>
+    </linearGradient>
+    <mask id="ticks" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect x="0" y="0" width="1024" height="1024" rx="0" fill="#ffffff"/><g transform="translate(394 726) rotate(26)">
+      <path d="M0 18 V-37" fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+    </g><g transform="translate(453 747) rotate(13)">
+      <path d="M0 18 V-20" fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+    </g><g transform="translate(512 754) rotate(0)">
+      <path d="M0 18 V-37" fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+    </g><g transform="translate(571 747) rotate(-13)">
+      <path d="M0 18 V-20" fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+    </g><g transform="translate(630 726) rotate(-26)">
+      <path d="M0 18 V-37" fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+    </g></mask>
+    <mask id="short-ticks" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#ffffff"/>
+      <path d="M512 785 V707 M391 754 L416 696 M633 754 L608 696" stroke="#000000" stroke-width="36" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <path d="M180 506 Q512 82 844 506 Q512 930 180 506 Z" fill="none" stroke="url(#ink)" stroke-width="63" stroke-linecap="round" stroke-linejoin="round" mask="url(#ticks)"/>
+    <path d="M499.84 348.94 Q512 342 524.16 348.94 L634.84 412.06 Q647 419 634.84 425.94 L524.16 489.06 Q512 496 499.84 489.06 L389.16 425.94 Q377 419 389.16 412.06 Z" fill="url(#iris)"/>
+    <path d="M377 452.57 Q377 438.57 389.16 445.51 L491.34 503.79 Q503.5 510.72 503.5 524.72 L503.5 646.72 Q503.5 660.72 491.34 653.79 L389.16 595.51 Q377 588.57 377 574.57 Z" fill="url(#iris)"/>
+    <path d="M520.5 524.72 Q520.5 510.72 532.66 503.79 L634.84 445.51 Q647 438.57 647 452.57 L647 574.57 Q647 588.57 634.84 595.51 L532.66 653.79 Q520.5 660.72 520.5 646.72 Z" fill="url(#iris-side)"/>
+  </g>
+  <g id="compact" display="none">
+    <path d="M180 506 Q512 82 844 506 Q512 930 180 506 Z" fill="none" stroke="url(#ink)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round" mask="url(#short-ticks)"/>
+    <path d="M499.74 362.26 Q512 355.5 524.26 362.26 L626.74 418.74 Q639 425.5 626.74 432.26 L524.26 488.74 Q512 495.5 499.74 488.74 L397.26 432.26 Q385 425.5 397.26 418.74 Z" fill="url(#iris)"/>
+    <path d="M385 472.61 Q385 458.61 397.26 465.37 L485.24 513.86 Q497.5 520.62 497.5 534.62 L497.5 643.62 Q497.5 657.62 485.24 650.86 L397.26 602.37 Q385 595.61 385 581.61 Z" fill="url(#iris)"/>
+    <path d="M526.5 534.62 Q526.5 520.62 538.76 513.86 L626.74 465.37 Q639 458.61 639 472.61 L639 581.61 Q639 595.61 626.74 602.37 L538.76 650.86 Q526.5 657.62 526.5 643.62 Z" fill="url(#iris-side)"/>
+  </g>
+</svg>

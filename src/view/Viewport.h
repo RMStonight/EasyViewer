@@ -1,0 +1,107 @@
+#pragma once
+#include "core/Camera.h"
+#include "cad/Measure.h"
+#include "core/ImportResult.h"
+#include <QBasicTimer>
+#include <QElapsedTimer>
+#include <QTimer>
+#include <QSet>
+#include <QWidget>
+#include <TopoDS_Shape.hxx>
+#include <gp_Pnt.hxx>
+
+class QNativeGestureEvent;
+namespace rcv {
+struct Pinned;
+using Pick = Entity;
+
+class Viewport final : public QWidget {
+    Q_OBJECT
+public:
+    explicit Viewport(QWidget* parent = nullptr);
+    ~Viewport() override;
+    void shutdown();
+    bool setDocument(DocumentPtr doc);
+    DocumentPtr document() const { return document_; }
+    bool ready() const;
+    static int liveContexts();
+    static int liveDrivers();
+    void setOrientation(Orientation orientation);
+    void fit();
+    void zoom(double factor);
+    void setEdges(bool enabled);
+    void setScrollZoom(bool enabled) { scrollZoom_ = enabled; }
+    void showInputs(const Entity& first, const Entity& second, const QVector<Entity>& guides = {},
+                    int precision = 2);
+    void setPins(const QVector<Pinned>& pins);
+    void setClip(int axis = -1, double position = 0., bool flip = false);
+    bool clipped() const;
+    void captureMeasurements(bool active);
+    void setPickType(TopAbs_ShapeEnum type, SnapKind snap = SnapKind::Original, FaceUse use = FaceUse::Bounded);
+    TopAbs_ShapeEnum pickType() const { return pickType_; }
+    void clearSelection();
+    QSet<int> selectedNodes() const;
+    void selectNodes(const QSet<int>& nodes);
+    void applyDisplay(const QSet<int>& hidden, const QSet<int>& transparent);
+    void focusNodes(const QSet<int>& nodes);
+    bool isDisplayed(int node) const;
+    double transparency(int node) const;
+    Pick hovered() const;
+    Pick selected() const;
+    QPointF project(const gp_Pnt& p) const;
+    PixelMap pixelMap() const;
+    QString diagnostic() const;
+    CameraFrame camera() const;
+    QImage currentFrame() const;
+    QImage captureFrame();
+
+signals:
+    void initialized();
+    void frameDrawn();
+    void sceneSubmitted(qint64 nanoseconds);
+    void measurementPicked();
+    void failed(QString detail);
+    void selectionChanged();
+    void selectionMenuRequested(QPoint globalPosition);
+    void hoverChanged();
+
+protected:
+    QPaintEngine* paintEngine() const override { return nullptr; }
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void showEvent(QShowEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void leaveEvent(QEvent*) override;
+    bool event(QEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
+
+private:
+    struct Scene;
+    std::unique_ptr<Scene> scene_;
+    DocumentPtr document_;
+    QTimer redraw_;
+    QBasicTimer hoverTimer_, settleTimer_;
+    QElapsedTimer lastFrame_;
+    WId bound_ = 0;
+    enum class Drag { None, Click, RightPress, Rotate, Pan, Cancelled };
+    Drag drag_ = Drag::None;
+    QPointF start_, last_;
+    TopAbs_ShapeEnum pickType_ = TopAbs_SHAPE;
+    bool edges_ = true, scrollZoom_ = false, pinching_ = false;
+    bool measuring_ = false, navigating_ = false;
+    bool autoFit_ = true;
+    bool stopped_ = false, resized_ = false;
+    void schedule(bool resized = false);
+    void render();
+    void unbind();
+    void zoomAt(QPointF position, double factor);
+    void detect(QPointF position);
+    void clearHover();
+    void beginNavigation(bool kinetic = false);
+    void endNavigation();
+    void pan(QPointF delta);
+};
+}

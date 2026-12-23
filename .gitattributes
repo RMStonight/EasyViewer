@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.png binary
+*.icns binary
+# Preserve the exact byte sequences checked by tools/check.py on all platforms.
+/fixtures/F* -text

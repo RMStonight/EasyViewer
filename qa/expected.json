@@ -1,0 +1,393 @@
+{
+  "schema": 1,
+  "fixtures": {
+    "F01": {
+      "file": "F01_mount.step",
+      "sha256": "2f4a12c4c7d12d110a9990de592f96bc71e976b23c3caa29fa2bb6c719d030f5"
+    },
+    "F02": {
+      "file": "F02_platform.stp",
+      "sha256": "32238a8a4134a3617f8e4f488e50c073623076eaf74f8e5391a2c1484a78d943"
+    },
+    "F03": {
+      "file": "F03_inch.step",
+      "sha256": "2952d36d74d2ee4074a90831d303cd503c14271f8aba30ffa801cd8bf5012a01"
+    },
+    "F04": {
+      "file": "F04_wedge.step",
+      "sha256": "cadee600bffec5a0da8159aa6a0f9560cfdaa8dd708630913ef728d3d589ed13"
+    },
+    "F05": {
+      "file": "F05_mount.igs",
+      "sha256": "3414d3467ff219f7237481b1902b61431c790d9d2667d21ce77d46e393ee7f81"
+    },
+    "F06": {
+      "file": "F06_mount.stl",
+      "sha256": "079a95009071888d10e92ba2ba007e652e86bd0ad22cee667ebc317caf47fe07"
+    },
+    "F07": {
+      "file": "F07_box.glb",
+      "sha256": "083050cd7904b4bbea3609fe2621f0db0456fb72d3001a0cedd8e559315f6aeb"
+    },
+    "F08": {
+      "file": "F08_invalid.stp",
+      "sha256": "cdef39a9ac291e815a6fe30ad3c70b4431c70a066f6491ec9db4f89f30202550"
+    },
+    "F09": {
+      "file": "F09_array.step",
+      "sha256": "33d0f07d2140b63ca2df011c14f4a7e2b2093a0bd61336424f7d6ef1cf50ac8f"
+    }
+  },
+  "metrics": {
+    "F01.solids": {
+      "since": "M2",
+      "value": 1,
+      "unit": "count",
+      "abs_tol": 0,
+      "selection": "遍历实体数量"
+    },
+    "F01.span_x": {
+      "since": "M2",
+      "value": 120,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 整体世界跨度，X 分量"
+    },
+    "F01.span_y": {
+      "since": "M2",
+      "value": 60,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 整体世界跨度，Y 分量"
+    },
+    "F01.span_z": {
+      "since": "M2",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 整体世界跨度，Z 分量"
+    },
+    "F03.span_x": {
+      "since": "M2",
+      "value": 50.8,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 英寸转毫米后整体跨度，X 分量"
+    },
+    "F03.span_y": {
+      "since": "M2",
+      "value": 25.4,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 英寸转毫米后整体跨度，Y 分量"
+    },
+    "F03.span_z": {
+      "since": "M2",
+      "value": 12.7,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 英寸转毫米后整体跨度，Z 分量"
+    },
+    "F02.leaves": {
+      "since": "M3",
+      "value": 3,
+      "unit": "count",
+      "abs_tol": 0,
+      "selection": "按实例路径统计叶实例"
+    },
+    "F02.leaf_definitions": {
+      "since": "M3",
+      "value": 2,
+      "unit": "count",
+      "abs_tol": 0,
+      "selection": "去重叶定义，不含上层装配"
+    },
+    "F02.block_a_min_x": {
+      "since": "M3",
+      "value": 90,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 低 Y 块世界最小点，X 分量"
+    },
+    "F02.block_a_min_y": {
+      "since": "M3",
+      "value": 10,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 低 Y 块世界最小点，Y 分量"
+    },
+    "F02.block_a_min_z": {
+      "since": "M3",
+      "value": 16,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 低 Y 块世界最小点，Z 分量"
+    },
+    "F02.block_b_max_x": {
+      "since": "M3",
+      "value": 110,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 高 Y 块世界最大点，X 分量"
+    },
+    "F02.block_b_max_y": {
+      "since": "M3",
+      "value": 85,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 高 Y 块世界最大点，Y 分量"
+    },
+    "F02.block_b_max_z": {
+      "since": "M3",
+      "value": 28,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 高 Y 块世界最大点，Z 分量"
+    },
+    "F09.leaves": {
+      "since": "M3",
+      "value": 400,
+      "unit": "count",
+      "abs_tol": 0,
+      "selection": "阵列叶实例数"
+    },
+    "F09.span_x": {
+      "since": "M3",
+      "value": 2590,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 阵列世界跨度，X 分量"
+    },
+    "F09.span_y": {
+      "since": "M3",
+      "value": 1390,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 阵列世界跨度，Y 分量"
+    },
+    "F09.span_z": {
+      "since": "M3",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G08 阵列世界跨度，Z 分量"
+    },
+    "F01.diagonal": {
+      "since": "M4",
+      "value": 134.40238093129153,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G01 最小角点至最大角点距离"
+    },
+    "F01.edge": {
+      "since": "M4",
+      "value": 120,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G02 底面上沿 X 的外侧完整长边"
+    },
+    "F01.radius": {
+      "since": "M4",
+      "value": 3.25,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G03 左孔上圆边半径"
+    },
+    "F01.diameter": {
+      "since": "M4",
+      "value": 6.5,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G03 右孔圆柱面直径"
+    },
+    "F01.pitch": {
+      "since": "M4",
+      "value": 80,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 同侧上圆心距，低 X 到高 X"
+    },
+    "F01.delta_x": {
+      "since": "M4",
+      "value": 80,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 同侧上圆心，低 X 到高 X，X 分量"
+    },
+    "F01.delta_y": {
+      "since": "M4",
+      "value": 0,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 同侧上圆心，低 X 到高 X，Y 分量"
+    },
+    "F01.delta_z": {
+      "since": "M4",
+      "value": 0,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 同侧上圆心，低 X 到高 X，Z 分量"
+    },
+    "F01.cross_pitch": {
+      "since": "M4",
+      "value": 80.39900496896712,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 低 X 上圆边到高 X 下圆边"
+    },
+    "F01.cross_dz": {
+      "since": "M4",
+      "value": -8,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G04 低 X 上圆边到高 X 下圆边，有向 ΔZ"
+    },
+    "F01.point_plane": {
+      "since": "M4",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G05 顶面外角点至底面所在平面"
+    },
+    "F01.rim_gap": {
+      "since": "M4",
+      "value": 73.5,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G09 两孔上圆边最小距离"
+    },
+    "F02.parallel_gap": {
+      "since": "M4",
+      "value": 10,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G06 低 Y 块底平面至底板顶平面"
+    },
+    "F02.block_gap": {
+      "since": "M4",
+      "value": 15,
+      "unit": "mm",
+      "abs_tol": 0.001,
+      "selection": "G09 两块实体最小距离"
+    },
+    "F04.angle": {
+      "since": "M4",
+      "value": 45,
+      "unit": "deg",
+      "abs_tol": 0.01,
+      "selection": "G07 斜面与底面小夹角"
+    },
+    "F05.span_x": {
+      "since": "M6",
+      "value": 120,
+      "unit": "mm",
+      "abs_tol": 0.01,
+      "selection": "IGES 整体世界跨度，X 分量"
+    },
+    "F05.span_y": {
+      "since": "M6",
+      "value": 60,
+      "unit": "mm",
+      "abs_tol": 0.01,
+      "selection": "IGES 整体世界跨度，Y 分量"
+    },
+    "F05.span_z": {
+      "since": "M6",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.01,
+      "selection": "IGES 整体世界跨度，Z 分量"
+    },
+    "F06.span_x": {
+      "since": "M6",
+      "value": 120,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "STL 指定 mm 后网格近似跨度，X 分量"
+    },
+    "F06.span_y": {
+      "since": "M6",
+      "value": 60,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "STL 指定 mm 后网格近似跨度，Y 分量"
+    },
+    "F06.span_z": {
+      "since": "M6",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "STL 指定 mm 后网格近似跨度，Z 分量"
+    },
+    "F07.max_x": {
+      "since": "M6",
+      "value": 120,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最大点，X 分量"
+    },
+    "F07.max_y": {
+      "since": "M6",
+      "value": 60,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最大点，Y 分量"
+    },
+    "F07.max_z": {
+      "since": "M6",
+      "value": 8,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最大点，Z 分量"
+    },
+    "F07.min_x": {
+      "since": "M6",
+      "value": 0,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最小点，X 分量"
+    },
+    "F07.min_y": {
+      "since": "M6",
+      "value": 0,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最小点，Y 分量"
+    },
+    "F07.min_z": {
+      "since": "M6",
+      "value": 0,
+      "unit": "mm",
+      "abs_tol": 0.05,
+      "selection": "GLB 变换到内部后世界最小点，Z 分量"
+    },
+    "F02.glb_leaves": {
+      "since": "M6",
+      "value": 3,
+      "unit": "count",
+      "abs_tol": 0,
+      "selection": "完整模型 GLB 导出后重新导入的有效叶实例"
+    },
+    "F02.glb_span_x": {
+      "since": "M6",
+      "value": 160,
+      "unit": "mm",
+      "abs_tol": 0.1,
+      "selection": "完整 GLB 回读跨度，X 分量"
+    },
+    "F02.glb_span_y": {
+      "since": "M6",
+      "value": 100,
+      "unit": "mm",
+      "abs_tol": 0.1,
+      "selection": "完整 GLB 回读跨度，Y 分量"
+    },
+    "F02.glb_span_z": {
+      "since": "M6",
+      "value": 28,
+      "unit": "mm",
+      "abs_tol": 0.1,
+      "selection": "完整 GLB 回读跨度，Z 分量"
+    }
+  }
+}

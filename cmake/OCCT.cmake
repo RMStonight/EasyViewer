@@ -1,0 +1,22 @@
+find_package(OpenCASCADE CONFIG REQUIRED COMPONENTS
+    FoundationClasses ModelingData ModelingAlgorithms Visualization ApplicationFramework DataExchange)
+set(RCV_OCCT_VERSION "${OpenCASCADE_MAJOR_VERSION}.${OpenCASCADE_MINOR_VERSION}.${OpenCASCADE_MAINTENANCE_VERSION}")
+message(STATUS "OCCT ${RCV_OCCT_VERSION} from ${OpenCASCADE_DIR}")
+message(STATUS "OCCT headers ${OpenCASCADE_INCLUDE_DIR}, resources ${OpenCASCADE_RESOURCE_DIR}")
+get_property(imported DIRECTORY PROPERTY IMPORTED_TARGETS)
+list(FILTER imported INCLUDE REGEX "^(TK|Qt6::(Core|Gui|Widgets|Test)$)")
+message(STATUS "Imported targets: ${imported}")
+
+# OCCT 7.9.3 Homebrew exports unprefixed toolkit targets with transitive includes.
+function(rcv_toolkits group)
+    add_library(rcv_occt_${group} INTERFACE)
+    foreach(toolkit IN LISTS ARGN)
+        if(NOT TARGET ${toolkit})
+            message(FATAL_ERROR "Missing OCCT target ${toolkit} in ${OpenCASCADE_DIR}")
+        endif()
+        target_link_libraries(rcv_occt_${group} INTERFACE ${toolkit})
+    endforeach()
+endfunction()
+rcv_toolkits(geometry TKPrim TKTopAlgo TKMesh)
+rcv_toolkits(view TKV3d TKOpenGl TKService)
+rcv_toolkits(exchange TKDESTEP TKDEIGES TKXSBase TKXCAF TKCAF TKLCAF)

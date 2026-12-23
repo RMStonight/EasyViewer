@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 05 取景测宽</title>
+  <desc id="desc">取景框锁定带孔零件，底边的双向箭头标出整体宽度。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#10baaa"/>
+      <stop offset="50%" stop-color="#039885"/>
+      <stop offset="100%" stop-color="#006b63"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#41ffee" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#41ffee" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#030d34" flood-opacity="0.24"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="front" gradientUnits="userSpaceOnUse" x1="374" y1="411" x2="525" y2="624">
+      <stop offset="0%" stop-color="#d9fff4"/>
+      <stop offset="100%" stop-color="#79ffe0"/>
+    </linearGradient>
+    <linearGradient id="bore" gradientUnits="userSpaceOnUse" x1="512" y1="333" x2="512" y2="464">
+      <stop offset="0%" stop-color="#004c4a"/>
+      <stop offset="100%" stop-color="#009787"/>
+    </linearGradient>
+    <linearGradient id="side" gradientUnits="userSpaceOnUse" x1="613" y1="391" x2="606" y2="650">
+      <stop offset="0%" stop-color="#a6ffea"/>
+      <stop offset="100%" stop-color="#40e1c3"/>
+    </linearGradient>
+    <linearGradient id="width" gradientUnits="userSpaceOnUse" x1="310" y1="760" x2="740" y2="760">
+      <stop offset="0%" stop-color="#fffbad"/>
+      <stop offset="100%" stop-color="#faff5a"/>
+    </linearGradient>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <path d="M230 375 V286 Q230 224 292 224 H380 M644 224 H732 Q794 224 794 286 V375 M230 603 V766 M794 603 V766" fill="none" stroke="#f1fffa" stroke-width="53" stroke-linecap="round" stroke-linejoin="round"/>
+    <g id="part">
+      <path d="M288 408 L512 502 L512 642 L309.47 540.73 Q288 530 288 506 Z" fill="url(#front)"/>
+      <path d="M511 502 L736 408 L736 506 Q736 530 714.51 540.69 L511 642 Z" fill="url(#side)"/>
+      <path d="M288 408 Q288 395 312 383 L486 295 Q512 282 538 295 L712 383 Q736 395 736 408 Q736 421 712 433 L538 521 Q512 534 486 521 L312 433 Q288 421 288 408 Z" fill="#ffffff"/>
+      <ellipse cx="512" cy="408" rx="97" ry="54" fill="url(#bore)"/>
+      <path d="M435.5 441.2 Q512 404 588.5 441.2 A97 54 0 0 1 435.5 441.2 Z" fill="#033e40"/>
+    </g>
+    <g id="width-arrow">
+      <path d="M337 731 H687" fill="none" stroke="url(#width)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M287.64 736.03 Q279 731 287.64 725.97 L385.36 669.03 Q394 664 394 674 L394 788 Q394 798 385.36 792.97 Z" fill="url(#width)"/>
+      <path d="M736.36 736.03 Q745 731 736.36 725.97 L638.64 669.03 Q630 664 630 674 L630 788 Q630 798 638.64 792.97 Z" fill="url(#width)"/>
+    </g>
+  </g>
+  <g id="compact" display="none">
+    <path d="M230 375 V286 Q230 224 292 224 H380 M644 224 H732 Q794 224 794 286 V375 M230 603 V766 M794 603 V766" fill="none" stroke="#f1fffa" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+    <g>
+      <path d="M288 408 L512 502 L512 642 L309.47 540.73 Q288 530 288 506 Z" fill="url(#front)"/>
+      <path d="M511 502 L736 408 L736 506 Q736 530 714.51 540.69 L511 642 Z" fill="url(#side)"/>
+      <path d="M288 408 Q288 395 312 383 L486 295 Q512 282 538 295 L712 383 Q736 395 736 408 Q736 421 712 433 L538 521 Q512 534 486 521 L312 433 Q288 421 288 408 Z" fill="#ffffff"/>
+      <ellipse cx="512" cy="408" rx="108" ry="65" fill="url(#bore)"/>
+      <path d="M435.5 441.2 Q512 404 588.5 441.2 A97 54 0 0 1 435.5 441.2 Z" fill="#033e40"/>
+    </g>
+    <g>
+      <path d="M337 731 H687" fill="none" stroke="url(#width)" stroke-width="55" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M287.64 736.03 Q279 731 287.64 725.97 L385.36 669.03 Q394 664 394 674 L394 788 Q394 798 385.36 792.97 Z" fill="url(#width)"/>
+      <path d="M736.36 736.03 Q745 731 736.36 725.97 L638.64 669.03 Q630 664 630 674 L630 788 Q630 798 638.64 792.97 Z" fill="url(#width)"/>
+    </g>
+  </g>
+</svg>

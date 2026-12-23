@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 02 孔径之眼</title>
+  <desc id="desc">眼睛轮廓包住机械制图的直径符号。</desc>
+  <path id="tile" d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="#FFFFFF" stroke="#D8DFE8" stroke-width="4"/>
+  <g transform="translate(512 504) scale(0.94) translate(-512 -504)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g id="regular">
+      <path d="M169 504 C254 365 383 281 512 281 S770 365 855 504 C770 643 641 727 512 727 S254 643 169 504 Z" stroke="#17263B" stroke-width="41"/>
+      <circle cx="512" cy="504" r="124" stroke="#0A69F5" stroke-width="38" fill="none"/>
+      <path d="M412 637 L612 371" stroke="#0A69F5" stroke-width="36"/>
+    </g>
+    <g id="compact" display="none">
+      <path d="M169 504 C254 365 383 281 512 281 S770 365 855 504 C770 643 641 727 512 727 S254 643 169 504 Z" stroke="#17263B" stroke-width="61"/>
+      <circle cx="512" cy="504" r="118" stroke="#0A69F5" stroke-width="53" fill="none"/>
+      <path d="M419 621 L605 387" stroke="#0A69F5" stroke-width="49"/>
+    </g>
+  </g>
+</svg>

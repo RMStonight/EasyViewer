@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 09 环视测点</title>
+  <desc id="desc">一条倾斜的轨迹环绕量块，亮色测点提示可以旋转查看。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#1791ff"/>
+      <stop offset="50%" stop-color="#094edc"/>
+      <stop offset="100%" stop-color="#2225ae"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#58ecf9" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#58ecf9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#030d34" flood-opacity="0.24"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="top" gradientUnits="userSpaceOnUse" x1="438" y1="190" x2="541" y2="491">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#effaff"/>
+    </linearGradient>
+    <linearGradient id="front" gradientUnits="userSpaceOnUse" x1="282" y1="383" x2="518" y2="816">
+      <stop offset="0%" stop-color="#f1fcff"/>
+      <stop offset="100%" stop-color="#a5d4ff"/>
+    </linearGradient>
+    <linearGradient id="ruler" gradientUnits="userSpaceOnUse" x1="596" y1="452" x2="709" y2="722">
+      <stop offset="0%" stop-color="#9dfaff"/>
+      <stop offset="100%" stop-color="#43dbff"/>
+    </linearGradient>
+    <linearGradient id="orbit" gradientUnits="userSpaceOnUse" x1="140" y1="517" x2="858" y2="487">
+      <stop offset="0%" stop-color="#8cfaff"/>
+      <stop offset="33.33%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#f2feff"/>
+      <stop offset="100%" stop-color="#62dfff"/>
+    </linearGradient>
+    <linearGradient id="point" gradientUnits="userSpaceOnUse" x1="755" y1="525" x2="797" y2="589">
+      <stop offset="0%" stop-color="#fff887"/>
+      <stop offset="100%" stop-color="#ffae22"/>
+    </linearGradient>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <g transform="rotate(-17 512 478)">
+      <path d="M312 386.9 A357 110 0 0 0 155 478 M869 478 A357 110 0 0 0 680 380.94" fill="none" stroke="url(#orbit)" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(512 497) scale(0.85) translate(-512 -504)">
+      <path d="M481.41 196.01 Q512 179 542.59 196.01 L786.9 331.82 Q807 343 786.9 354.18 L541.72 490.48 Q512 507 482.28 490.48 L237.1 354.18 Q217 343 237.1 331.82 Z" fill="url(#top)"/>
+      <path d="M221 388 Q221 371 235.85 379.28 L485.03 518.21 Q499 526 499 542 L499 788 Q499 805 484.15 796.72 L247.2 664.61 Q221 650 221 620 Z" fill="url(#front)"/>
+      <path d="M537 795.34 L559 783.13 v-48 q0 -8 8 -12 l8 -4.44 q8 -4.44 8 3.12 v48 L605 757.6 v-89 q0 -8 8 -12 l8 -4.44 q8 -4.44 8 3.12 v89 L651 732.07 v-48 q0 -8 8 -12 l8 -4.44 q8 -4.44 8 3.12 v48 L697 706.54 v-89 q0 -8 8 -12 l8 -4.44 q8 -4.44 8 3.12 v89 L743 681.01 v-48 q0 -8 8 -12 l8 -4.44 q8 -4.44 8 3.12 v48 L777 662 Q803 647.71 803 618 L803 389 Q803 371 787 380 L541 517 Q525 526 525 544 L525 784 Q525 802 537 795.34 Z" fill="url(#ruler)"/>
+    </g>
+    <g transform="rotate(-17 512 478)">
+      <path d="M155 478 A357 110 0 0 0 869 478" fill="none" stroke="url(#orbit)" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="784" cy="549.25" r="41" fill="url(#point)"/>
+    </g>
+  </g>
+  <g id="compact" display="none">
+    <g transform="rotate(-17 512 478)">
+      <path d="M312 386.9 A357 110 0 0 0 155 478 M869 478 A357 110 0 0 0 680 380.94" fill="none" stroke="url(#orbit)" stroke-width="39" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(512 497) scale(0.85) translate(-512 -504)">
+      <path d="M481.41 196.01 Q512 179 542.59 196.01 L786.9 331.82 Q807 343 786.36 353.15 L542.51 473 Q512 488 481.49 473 L237.64 353.15 Q217 343 237.1 331.82 Z" fill="url(#top)"/>
+      <path d="M221 397 Q221 380 235.77 388.42 L477.1 526.07 Q491 534 491 550 L491 788 Q491 805 476.26 796.54 L247.02 664.94 Q221 650 221 620 Z" fill="url(#front)"/>
+      <path d="M537 795.34 L576.5 773.42 v-68 q0 -8 8 -12 l20 -11.1 q8 -4.44 8 3.12 v68 L646 734.85 v-124 q0 -8 8 -12 l20 -11.1 q8 -4.44 8 3.12 v124 L715.5 696.27 v-68 q0 -8 8 -12 l20 -11.1 q8 -4.44 8 3.12 v68 L777 662 Q803 647.71 803 618 L803 389 Q803 371 787 380 L541 517 Q525 526 525 544 L525 784 Q525 802 537 795.34 Z" fill="url(#ruler)"/>
+    </g>
+    <g transform="rotate(-17 512 478)">
+      <path d="M155 478 A357 110 0 0 0 869 478" fill="none" stroke="url(#orbit)" stroke-width="39" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="784" cy="549.25" r="52" fill="url(#point)"/>
+    </g>
+  </g>
+</svg>

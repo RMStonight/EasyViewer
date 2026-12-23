@@ -1,0 +1,1646 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EasyViewer · 开发与验收手册</title><style>
+*{box-sizing:border-box}
+html{scroll-padding-top:20px}
+body{margin:0;color:#203448;background:#f1f5f8;font:15px/1.82 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:#006e73;text-underline-offset:3px}
+nav{position:fixed;inset:0 auto 0 0;background:#0e2334;width:244px;color:#fff;padding:31px 18px;overflow:auto;z-index:4}
+.brand{padding:0 10px 22px;border-bottom:1px solid #365064;font-weight:700;font-size:19px;letter-spacing:1px}.brand b{color:#5cddbf}nav a{display:block;padding:6px 11px;text-decoration:none;color:#d1dfe6;border-radius:6px;font-size:14px}
+nav span{display:inline-block;font:12px monospace;color:#87adbd;width:31px}
+nav a:hover,nav .active{color:white;background:#22445a}nav .active span{color:#76edce}
+.group,.filename,.eyebrow,.meta{font-size:12px;letter-spacing:1.3px}
+.group{margin:17px 11px 7px;color:#72ddc6}
+main{margin-left:244px;padding:30px 4vw 90px}
+article{max-width:1020px;margin:auto}
+header,section{margin-bottom:20px;border-radius:13px;background:white;padding:clamp(22px,3.4vw,52px);border:1px solid #dfe7ed}
+header{background:#102b40;color:white;padding-block:30px}
+.eyebrow{color:#7ee7cf;letter-spacing:2px;font-weight:650}
+.front{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 0 21px}
+.front svg{width:46%;max-height:244px}.front h1{color:white;font-size:clamp(34px,4vw,54px);letter-spacing:-1.8px;margin:0 0 1px}.sub{font-size:25px;letter-spacing:4px}
+.front p,.meta{color:#b3d1dd}.meta{padding-top:16px;border-top:1px solid #385268}.front p{margin:10px 0 0}
+.filename{color:#18786f;font:12px/1.4 monospace;letter-spacing:1px}
+h1,h2,h3{color:#102b40;line-height:1.42;letter-spacing:-.02em}
+h1{font-size:28px;margin:9px 0 24px}h2{font-size:21px;margin:36px 0 14px;padding-top:12px;border-top:1px solid #dfebef}h3{font-size:17px;margin-top:26px}
+li{margin:7px 0;padding-left:3px}ul,ol{padding-left:23px}li::marker{color:#087b71;font-weight:700}
+code{font:13px/1.66 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{position:relative;padding:42px 18px 18px;border-radius:9px;color:#e5f2fa;background:#112e43}
+pre button{position:absolute;top:9px;right:12px;background:#204860;color:#92f7db;border:1px solid #527388;border-radius:5px;padding:3px 11px;cursor:pointer}
+.table{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.6}
+th,td{padding:10px 12px;text-align:left;vertical-align:top;border-bottom:1px solid #dce7ee;overflow-wrap:anywhere}
+th{background:#1a4156;color:white}td:first-child{font-weight:600;color:#114e5b;min-width:86px}tbody tr:nth-child(even){background:#f4f8fa}
+#checklist td:first-child{min-width:65px}
+strong{color:#123f51}p,li{overflow-wrap:anywhere}
+@media(max-width:980px){nav{position:static;width:auto;padding:20px}nav a{display:inline-block;padding:5px 8px}nav .group{display:none}.brand{margin-bottom:10px;padding-bottom:10px}main{margin:0;padding:14px}}
+@media(max-width:640px){header,section{padding:18px}.front{display:block}.front svg{width:100%;margin-top:10px}h1{font-size:24px}table{min-width:590px}body{font-size:14px}}
+@media print{body{font-size:10pt;background:white}nav,button{display:none}main{margin:0;padding:0}section{border:none;padding:0;break-before:page}#intro{break-before:auto}header{print-color-adjust:exact}h1,h2,h3{break-after:avoid}tr,pre{break-inside:avoid}table{font-size:9pt;min-width:0}.table{overflow:visible}pre,th{background:#eee;color:#102b40}td,th{padding:5px}}
+</style><body><nav><div class="brand">Easy<b>Viewer</b></div><div class="group">开始</div><a href="#intro"><span>00</span>概览与使用方法</a><a href="#start"><span>↗</span>交给 Codex 的指令</a><a href="#policy"><span>§</span>仓库执行规则</a><div class="group">设计与实施</div><a href="#scope"><span>01</span>产品范围</a><a href="#ux"><span>02</span>界面与交互</a><a href="#arch"><span>03</span>架构与数据流</a><a href="#mac"><span>04</span>macOS 工程搭建</a><a href="#geometry"><span>05</span>测量定义</a><a href="#plan"><span>06</span>任务与工时</a><a href="#test"><span>07</span>验收与性能</a><a href="#release"><span>08</span>打包与发布</a><a href="#links"><span>09</span>开发资料</a><div class="group">核对与记录</div><a href="#samples"><span>A1</span>样件与参考尺寸</a><a href="#checklist"><span>A2</span>验收清单</a><a href="#status"><span>A3</span>初始工作记录</a></nav><main><article><header><div class="eyebrow">EasyViewer &nbsp; / &nbsp; ENGINEERING TOOLS &nbsp; / &nbsp; macOS</div>
+<div class="front"><div><h1>EasyViewer</h1><div class="sub">开发与验收手册</div><p>C++20 &nbsp;·&nbsp; Qt 6 Widgets &nbsp;·&nbsp; OCCT</p></div>
+<svg viewBox="0 0 360 230" role="img" aria-label="F01 安装板俯视示意，长 120、宽 60、孔距 80，孔径 6.5 毫米">
+<defs><pattern id="grid" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#557082"/></pattern>
+<marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto-start-reverse"><path d="M0 0 7 3 0 6z" fill="#65e3c3"/></marker></defs>
+<rect width="100%" height="100%" fill="url(#grid)"/>
+<g stroke="#99c4d7" stroke-width="1.6" fill="#224157"><rect x="60" y="52" width="240" height="120"/><g fill="#0a2030" stroke="#65e3c3"><circle cx="100" cy="112" r="6.5"/><circle cx="260" cy="112" r="6.5"/></g></g>
+<g stroke="#87acca" stroke-dasharray="5 3" opacity=".9"><path d="M70 112 H290 M100 93V132 M260 93V132"/></g>
+<g stroke="#65e3c3" fill="none" stroke-width=".9"><path d="M100 88V18 M260 88V18 M60 177V205 M300 177V205 M304 52H335 M304 172H335 M105 117L128 140H148"/>
+<g marker-start="url(#arrow)" marker-end="url(#arrow)"><path d="M100 28H260"/><path d="M60 198H300"/><path d="M326 52V172"/></g></g>
+<g font-family="monospace" font-size="12" fill="#91f7df" text-anchor="middle"><text x="180" y="20">80.00</text><text x="180" y="192">120</text><text x="342" y="116">60</text><text x="183" y="144">2 × Ø6.5</text><text x="180" y="223" fill="#b4cdd8" font-size="10">F01 / TOP VIEW / mm</text></g></svg></div>
+<div class="meta">交接版 1.0 快照　 ·　2026.12.22　 ·　离线阅读　 ·　⌘ F 搜索全文</div></header><section id="intro"><div class="filename">README.md</div><h1>使用这份交接包</h1>
+<p>EasyViewer 的当前构建、启动命令和多窗口操作见 <a href="RUN.md">本机内测说明</a>。下文保留初始交接时的功能规划。</p>
+<p>给需要快速核对供应商数模和 AGV 安装结构的工程人员。第一条验收路径是打开一份 STEP，定位到安装板，点选两个圆孔，得到孔径、中心距和 XYZ 分量。第二条是找到装配中两个相同的零件，分别隐藏、复原并测量实际间隙。</p>
+<p>本包提供可执行的开发计划、测试数据和验收工具。应用源码、构建结果、正式签名和 Mac 实测均由后续开发产生。中文说明可直接双击打开 <a href="#intro">开发手册</a>，另保留全部可编辑 Markdown。手册是交接时的离线快照，开发后以源文件和工作记录为准。</p>
+<h2>现在怎么做</h2>
+<ol type="1">
+<li>在 Mac 上解压到可写目录，保留顶层文件和子目录。让本地 Codex 打开<strong>含 AGENTS.md 的这一层</strong>，直接在这里创建工程。已有同名工程时，先在独立目录核对差异。</li>
+<li>打开 <a href="#start">CODEX_START.md</a>，复制第一段提示词。它要求实际创建工程、编译和验证第一个可见版本。后续会话读 <a href="#status">工作记录</a> 续做。</li>
+<li>开发者可先运行下面两条命令。前者只检查环境，后者验证九份测试输入及验收数据。均不下载依赖。没有 Python 时可先做 C++ 工程，Python 只用于辅助验收。</li>
+</ol>
+<pre class="sh"><code>bash tools/doctor_macos.sh
+python3 tools/check.py</code></pre>
+<h2>范围和里程碑</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>到达节点</th>
+<th>你在 Mac 上能做的事</th>
+<th>必须看到的证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M1 图形验证</td>
+<td>转动立方体，在不同缩放比例下选择顶点</td>
+<td>真机可见、点选不偏移、重复关窗不崩溃</td>
+</tr>
+<tr>
+<td>M2 导入</td>
+<td>打开毫米和英寸 STEP，错误文件不破坏当前模型</td>
+<td>2 英寸边显示 50.80 mm</td>
+</tr>
+<tr>
+<td>M3 装配</td>
+<td>展开装配树，选中并隔离一个重复实例</td>
+<td>另一个实例仍在正确位置</td>
+</tr>
+<tr>
+<td>M4 测量</td>
+<td>核对孔距、角度、空间距离</td>
+<td>双孔中心距 80 mm，两块之间间隙 15 mm</td>
+</tr>
+<tr>
+<td>M5 评审</td>
+<td>动态剖切、临时标注、导出 PNG</td>
+<td>图片与当前视图一致，剖切不改变实体</td>
+</tr>
+<tr>
+<td>M6 交换</td>
+<td>预览 IGES、STL、GLB，将 CAD 导出 GLB</td>
+<td>无错误缩放和轴向翻转，网格明确标识</td>
+</tr>
+<tr>
+<td>M7 交付</td>
+<td>在没有开发环境的同事 Mac 上离线启动</td>
+<td>依赖检查、实机记录、测试清单和已知限制</td>
+</tr>
+</tbody>
+</table></div>
+<p>M0 先探测开发机。M5 是 STEP 内测版，M7 是建议的完整 V1。只做 macOS，暂不支持 X_T、X_B 和 SolidWorks 原生格式。优先在手上的 Mac 上原生构建。Apple Silicon 是建议的首测平台，未假设用户机器一定是该架构。</p>
+<h2>阅读顺序</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>读者和问题</th>
+<th>文档</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>项目负责人 · 做到什么程度</td>
+<td><a href="#scope">01 产品边界</a> · <a href="#plan">06 开发任务</a></td>
+</tr>
+<tr>
+<td>使用者 · 操作和界面</td>
+<td><a href="#ux">02 界面与交互</a></td>
+</tr>
+<tr>
+<td>开发者 · 工程如何分层</td>
+<td><a href="#arch">03 架构与数据流</a> · <a href="#mac">04 macOS 构建</a></td>
+</tr>
+<tr>
+<td>几何开发 · 数值如何定义</td>
+<td><a href="#geometry">05 测量规范</a> · <a href="#samples">样件说明</a></td>
+</tr>
+<tr>
+<td>测试与交付 · 如何判定完成</td>
+<td><a href="#test">07 验收与性能</a> · <a href="#release">08 打包与维护</a></td>
+</tr>
+<tr>
+<td>需要查 API 或授权条件</td>
+<td><a href="#links">09 一手资料</a></td>
+</tr>
+<tr>
+<td>本地 Codex</td>
+<td><a href="#policy">执行规则</a> · <a href="#start">首轮与续做指令</a> · <a href="#status">工作记录</a></td>
+</tr>
+</tbody>
+</table></div>
+<h2>机器可读的输入</h2>
+<ul>
+<li><a href="#checklist">验收表</a> 可用 Numbers 或 Excel 打开。执行时复制到本地记录目录，按用例 ID 回填，保留原表。</li>
+<li><a href="qa/expected.json">数值基准</a> 定义容差、键、单位和里程碑。应用的测试程序只读样件，自行计算结果。外部比较器才读取数值基准。</li>
+<li><a href="tools/doctor_macos.sh">环境探测</a> 和 <a href="tools/check.py">测试比较器</a> 都可先阅读再执行。后者的默认检查通过只说明输入完好，不代表软件通过测试。</li>
+</ul>
+<p>软件运行时无需网络。研发阶段可按需获取公开依赖。客户图纸、真实整车、路径和截图留在本机；本包仅含合成样件。</p>
+</section><section id="start"><div class="filename">CODEX_START.md</div><h1>交给本地 Codex 的指令</h1>
+<h2>首次启动 · 复制下方整段</h2>
+<pre class="text"><code>请在当前目录从零实施 EasyViewer 的 macOS V1。先读 AGENTS.md、README.md、work/STATUS.md，按 docs/06-plan.md 的任务顺序执行。技术路线已定为 C++20、Qt6 Widgets、OCCT、CMake。源码就在当前根目录下创建，保留交接资料和全部测试输入。暂不做 X_T、X_B、Windows、Web 版或其他商业内核。
+
+本轮直接完成 M0 和 M1，条件允许持续推进到 M2。请先查 git 状态、系统 CPU 架构、工具链、Qt 和 OCCT 的实际版本与 CMake 导出，运行 bash tools/doctor_macos.sh 和 python3 tools/check.py。记录本机版本，勿虚构依赖、运行结果或通用 SDK 兼容性。需要安装缺失依赖时先列实际缺项，使用已授权的本机方式，勿全局升级或卸载其他项目的库。
+
+请创建可编译的 .app 工程、可重复的配置/构建/CTest 命令及无界面测试。首先做真实 OCCT 视图、标识方向的非对称测试几何、旋转缩放、点选和高 DPI 坐标验证。随后接入 STEP/XDE，打开 fixtures/F01_mount.step 和 F03_inch.step，验证 F08_invalid.stp 会保留当前模型。能运行的测试都运行。没有图形会话时继续做无界面导入和测量测试，把真机显示项明确标为待验证。不能用静态图、预填数值或空窗口冒充可用功能。
+
+每个阶段结束更新 work/STATUS.md，记录改动、真实命令和结果、未通过项与下一项。若有时间且前置条件已满足，按计划继续后续阶段。最终给我可复制的启动命令、.app 位置、验证证据及最少的人工检查步骤。无需仅返回新计划。</code></pre>
+<h2>新会话续做</h2>
+<pre class="text"><code>请读取 AGENTS.md、work/STATUS.md 和 docs/06-plan.md，检查实际代码和测试结果。定位第一个尚未通过的任务，复现问题并完成该任务及其后续可做项。保留上轮改动，先跑相关回归，按 qa/acceptance.csv 记录证据。遇到 macOS 实机交互条件缺失，推进独立的几何和文件测试，保留未验项。交付时更新状态并列出下一条可直接运行的命令。</code></pre>
+<h2>当测量结果看起来不对</h2>
+<pre class="text"><code>请先用 F01、F02、F03 和 F04 复现，分别排查取到的子形状、位置变换、长度单位、测量模式和屏幕拾取。展示世界坐标、原始数值与展示值。写出能使旧实现失败的回归测试，再修复并跑比较器。不得放宽既有容差去消除失败。</code></pre>
+<h2>第一次人工体验的五个动作</h2>
+<ol type="1">
+<li>打开 F01，正视安装板上表面（俯视，沿 −Z 看），拖动旋转，再按 F 适应窗口。</li>
+<li>进入「圆心距」，选同一侧两个孔的圆边，检查 80.00 mm。把模型放到屏幕边缘再选一次。</li>
+<li>打开 F02，在树中单独隐藏一个蓝绿色块，再恢复。两块最小距离应为 15.00 mm。</li>
+<li>打开 F03，再打开故意损坏的 F08。错误说明要清楚，原英制块仍能操作。</li>
+<li>导出当前视图 PNG，确认没有工具栏或被截断的标注。以上动作在相应阶段开发完再验收。</li>
+</ol>
+</section><section id="policy"><div class="filename">AGENTS.md</div><h1>本地 Codex 的仓库规则</h1>
+<h2>目标与边界</h2>
+<ul>
+<li>在此目录新建 macOS 原生查看器，使用 C++20、Qt6 Widgets、OCCT 和 CMake。产品名为 EasyViewer。遵循用户的后续明确要求，并记录范围调整。</li>
+<li>读 README.md、work/STATUS.md 和 docs/06-plan.md，按需阅读对应章节。冲突时以用户最新决定为先，依次核对 01 的范围、05 的几何定义、07 的验收契约。发现样件与文档有出入，先复核原始几何并记录证据。</li>
+<li>首版不实现 X_T/X_B、SLDPRT/SLDASM、DWG、建模、在线转换或跨平台发布。不移植整个第三方应用。仅在必要的 Cocoa 桥接文件使用 Objective-C++。</li>
+<li>软件在离线状态下完成打开、测量、截图和导出。不上传模型或遥测。供应商数据、签名密钥、个人文件路径不得进入仓库和共享日志。</li>
+<li>先检查目录和已有改动，不对用户文件做重置、覆盖或批量清理。项目使用独立构建目录。无需为普通工程内修改反复请求确认。</li>
+</ul>
+<h2>实施</h2>
+<ol type="1">
+<li>先检查实际 SDK、包导出目标和 CPU 架构。每一阶段都留下一条可以复跑的入口。架构和主版本变化使用独立构建目录。</li>
+<li>保持领域计算与 UI 解耦。单一内部单位为毫米，坐标为右手 Z 向上。显示按默认两位小数格式化，计算保留双精度。导入变换只应用一次。CAD 精确量值来自原始几何；网格不伪装为精确 CAD。</li>
+<li>原生视图、Qt 控件、选择上下文和渲染对象只在主线程使用。后台串行解析，独占文档，提交后不得继续修改。不能中断的读入允许丢弃迟到结果，不强杀线程。</li>
+<li>在几何、UI、测试程序中均不得根据样件名称或验收常数直接返回结果。测试适配器可以描述选取对象，但数值必须来自生产路径。原始 fixtures 和 qa/expected.json 作为基线保留。</li>
+<li>优先按功能做小步闭环，先跑最小相关测试，再跑阶段回归。出现问题记录复现输入、原因和修复证据。新功能未实现时隐藏或禁用并给出原因。</li>
+<li>每阶段更新 work/STATUS.md。未实际执行的项目写「未测」。没有第二台 Mac、真实整车或签名证书时，如实说明，不阻断无关功能。不得用关闭系统安全保护的方式通过安装验收。</li>
+<li>完成前重新检查变更范围、编译输出、CTest、对应数值报告和手动验收。不要把手册快照或测试用例检查通过当作应用完成。</li>
+</ol>
+<h2>交付格式</h2>
+<p>简述本轮达成项、主要文件、如何构建和启动、实测与未测、下一任务编号。保持中文说明，代码标识符和提交范围清晰。仅在用户要求或现有流程明确允许时提交、推送或外发。</p>
+</section><section id="scope"><div class="filename">docs/01-product.md</div><h1>01　产品范围与版本决策</h1>
+<p><strong>一句话目标</strong>　在 Mac 上本地打开机械数模，快速定位零件、核对安装尺寸、观察内部结构，并导出可给同事复核的图片或轻量模型。用户无需建模经验或 SolidWorks 安装环境。</p>
+<h2>三个实际工作流</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>角色</th>
+<th>输入和动作</th>
+<th>能验收的成果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>电气与安装工程师</td>
+<td>从供应商 STEP 中选两孔圆边，复核安装板</td>
+<td>显示孔径、圆心距及有方向的 XYZ 分量；换视角结果不变</td>
+</tr>
+<tr>
+<td>车体与机械工程师</td>
+<td>展开整车，搜索雷达支架，隔离并剖切</td>
+<td>同型号的另一个实例不受误改；可核对面间距并保存带标注截图</td>
+</tr>
+<tr>
+<td>可视化工程师</td>
+<td>读取整车 STEP，检查原点、层级和颜色，输出 GLB</td>
+<td>重新打开后比例与朝向一致；保留可表达的层级和实例关系，缺失数据有提示</td>
+</tr>
+</tbody>
+</table></div>
+<h2>已确定与可调整的内容</h2>
+<p>用户已确定方案 B、从零开发、C++、Qt6、OCCT、macOS 首发和本版不考虑 X_T。以下是为减少开发分歧给出的实施默认值，可由项目负责人调整。</p>
+<ul>
+<li>软件名为 EasyViewer。首发以能运行所选依赖的本机 macOS 为准。先产出当前架构的 app，不承诺 Universal 2。</li>
+<li>中文简体 UI，数值采用十进制。单窗口单文档，一次成功打开替换上一份。视图状态在会话中有效，关闭后不改变源文件。</li>
+<li>以 STEP 作为首要工程格式。模型只读。不要求登录，程序运行和验收不依赖服务器。联网只可能发生在开发机获取依赖或正式发行公证时。</li>
+<li>只追求已列明的三维查看和测量工作流。eDrawings 用于操作习惯和行为对照，不承诺完整格式、图纸、运动配置或命令兼容。</li>
+</ul>
+<h2>功能基线</h2>
+<p>P0 是可交付 STEP 内测版的功能，P1 是建议纳入完整 V1 的扩展。遇到开发资源限制可先发布明确标注的 STEP 内测版，删减完整 V1 的范围需要另记决定。P2 仅用于后续规划。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>优先级</th>
+<th>功能和完成条件</th>
+<th>主要阶段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R01</td>
+<td>P0</td>
+<td>原生窗口、Finder 打开、拖放、⌘O、加载进度、取消及失败保留旧文档</td>
+<td>M1–M2、M7</td>
+</tr>
+<tr>
+<td>R02</td>
+<td>P0</td>
+<td>STP/STEP 读取，毫米归一，保留可用名称、颜色、层级、实例位置</td>
+<td>M2–M3</td>
+</tr>
+<tr>
+<td>R03</td>
+<td>P0</td>
+<td>平移、旋转、缩放、适应、六个正交视图、等轴测、着色和带边线着色</td>
+<td>M1、M3</td>
+</tr>
+<tr>
+<td>R04</td>
+<td>P0</td>
+<td>装配树与视图双向选择、搜索、显隐、隔离、恢复、临时透明</td>
+<td>M3</td>
+</tr>
+<tr>
+<td>R05</td>
+<td>P0</td>
+<td>顶点距、ΔXYZ、直边长、直径/半径、圆心距、点至平面、平面间距、面夹角、世界包围盒、最小距离</td>
+<td>M4</td>
+</tr>
+<tr>
+<td>R06</td>
+<td>P0</td>
+<td>临时固定多个结果、复制、清除、剖面开关与翻转、PNG 截图</td>
+<td>M5</td>
+</tr>
+<tr>
+<td>R07</td>
+<td>P0</td>
+<td>断网可运行、错误提示、无模型泄露、基础回归、重复开关稳定</td>
+<td>全阶段</td>
+</tr>
+<tr>
+<td>R08</td>
+<td>P1</td>
+<td>IGES 预览与可识别几何测量，二进制/ASCII STL 和自包含 GLB 预览</td>
+<td>M6</td>
+</tr>
+<tr>
+<td>R09</td>
+<td>P1</td>
+<td>导出整份 CAD 的 GLB，验证单位、方向、结构、基础色与输出错误</td>
+<td>M6</td>
+</tr>
+<tr>
+<td>R10</td>
+<td>P1</td>
+<td>完整 app 部署、第二台无开发环境 Mac 回归、使用说明、性能记录</td>
+<td>M7</td>
+</tr>
+<tr>
+<td>R11</td>
+<td>P2</td>
+<td>爆炸视图、零件移动、材质编辑、面积体积、碰撞与干涉、批量截图</td>
+<td>后续</td>
+</tr>
+<tr>
+<td>R12</td>
+<td>P2</td>
+<td>原点重定义、雷达覆盖示意、ROS 外参、Finder 快速预览扩展、跨会话批注</td>
+<td>后续</td>
+</tr>
+</tbody>
+</table></div>
+<p>R01 在 M2 通过应用内打开、拖放验收，Finder 双击和文件关联在 M7 发布验收。P0 的完整对外声明要等对应项实测。M5 可先内部体验。</p>
+<h2>格式能力与退化行为</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>格式</th>
+<th>打开</th>
+<th>测量</th>
+<th>输出</th>
+<th>特别处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>.step / .stp</td>
+<td>主要路径，XDE</td>
+<td>有效 B-Rep 按 05 章；仅网格的表示按网格处理</td>
+<td>PNG、整份 GLB</td>
+<td>目标覆盖常见 AP203/214/242 几何与装配；实测按样件注明，不承诺所有 PMI</td>
+</tr>
+<tr>
+<td>.iges / .igs</td>
+<td>补充路径，IGESCAF 或基础读取器</td>
+<td>对可识别面、边开放相应工具</td>
+<td>PNG、可三角化的整份 GLB</td>
+<td>开放曲面允许查看，不据此计算实体属性</td>
+</tr>
+<tr>
+<td>.stl</td>
+<td>二进制、ASCII</td>
+<td>只提供近似包围盒</td>
+<td>PNG</td>
+<td>打开前确认单位，默认 mm，明确标出是假设</td>
+</tr>
+<tr>
+<td>.glb</td>
+<td>glTF 2.0 二进制、自包含、静态、未压缩三角形</td>
+<td>只提供近似包围盒</td>
+<td>PNG</td>
+<td>米、Y 向上，转为内部毫米、Z 向上；外链或不支持的必需扩展明确拒绝</td>
+</tr>
+<tr>
+<td>.x_t / .x_b / .sldprt / .sldasm 等</td>
+<td>不支持</td>
+<td>不适用</td>
+<td>不适用</td>
+<td>建议用原 CAD 软件另存为 STEP，勿后台上传或下载插件</td>
+</tr>
+</tbody>
+</table></div>
+<p>不包括单独 .gltf 加外部资源、OBJ、DWG/DXF、二维工程图、编辑或回写原始 CAD、参数特征树、装配约束、重量估算、完整碰撞判定、自动更新和账户系统。无需实现任何 Parasolid SDK 或专用占位解析器。</p>
+<h2>可信结果的边界</h2>
+<ol type="1">
+<li>结果说明是哪两个对象、在哪种模式下得到的。例如「圆心距」和「边缘最小距」在同一对圆孔上应显示不同结果。</li>
+<li>装配文件可能缺失名称、颜色、层级或外部引用。缺失时显示实际可用结构和缺失摘要；不能编造部件分类，也不能把部分模型标成完整。</li>
+<li>不显示虚假的小数精度。格式化为两位小数只用于阅读。工程验收容差、模型几何公差和实体制造偏差是三个独立概念。</li>
+<li>CAD、网格和混合内容都标识数据来源。来源单位不明确时先确认；无法可靠应用换算时停用受影响的尺寸与导出。</li>
+<li>真实客户模型只在本地做最终验收。合成样件能发现常见错误，不代表满载整车的性能或所有供应商文件的兼容性。</li>
+</ol>
+<h2>版本出口</h2>
+<ul>
+<li><strong>M5 · STEP 内测</strong>　完成查看、装配和测量，在本机跑完适用的自动化、交互及负面用例。尚未完成的发布关联、外接屏、第二台设备须逐项公开。</li>
+<li><strong>M7 · macOS V1</strong>　通过 07 章的完整发布判据。缺少真实整车或第二台 Mac 可交付带限制说明的候选包，不能把相应项目记为通过。</li>
+</ul>
+</section><section id="ux"><div class="filename">docs/02-interaction.md</div><h1>02　界面与交互规格</h1>
+<p>设计重心是视口占用足够空间、选择结果始终清楚、常用测量只需一次进入模式。使用 Qt Widgets 原生菜单和停靠区，尊重 macOS 字体、键盘和深浅外观。无需模仿其他软件的图标资产。</p>
+<h2>主窗口</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>区域</th>
+<th>默认设计</th>
+<th>交互要求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>标题与菜单</td>
+<td>当前文件名、文件 / 编辑 / 视图 / 选择 / 测量 / 工具 / 帮助</td>
+<td>未加载时仅打开、设置和帮助等可用。导出与源文件保存明确分开</td>
+</tr>
+<tr>
+<td>命令栏</td>
+<td>打开、适应、视图方向、显示模式、隔离、测量、剖切、截图、导出</td>
+<td>最常用动作保持可见，窄窗口收纳到「更多」</td>
+</tr>
+<tr>
+<td>左栏</td>
+<td>约 250 个逻辑像素，搜索框和层级树</td>
+<td>显示名称、可见性和选择状态。只展开首层；长名称有完整路径提示</td>
+</tr>
+<tr>
+<td>视口</td>
+<td>初始浅灰背景、柔和光、边线、右下角 XYZ 三轴</td>
+<td>有模型时显示数据类别。悬停描边与选中填色分开，暗色模式保证对比</td>
+</tr>
+<tr>
+<td>右栏</td>
+<td>约 290 个逻辑像素，属性 / 测量 / 剖切</td>
+<td>工具启动时自动切页。显示当前步骤、可选类型、结果来源及复制按钮</td>
+</tr>
+<tr>
+<td>底栏</td>
+<td>加载状态、叶实例数、选择数、mm、模式</td>
+<td>解析阶段不伪造进度，缺失引用与单位异常可点击查看详情</td>
+</tr>
+</tbody>
+</table></div>
+<p>建议首次启动按可用屏幕取不超过 1440 × 900 的窗口，测试 1280 × 800。宽度不足优先折叠右栏，保留视口和紧凑测量条。恢复窗口位置时先校验显示器仍存在。系统快捷键使用 QKeySequence 标准动作，文本框获得焦点时不触发单字母命令。</p>
+<h2>输入映射</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>动作</th>
+<th>鼠标或键盘</th>
+<th>触控板或无中键替代</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>打开及关闭当前窗口</td>
+<td>⌘O、⌘W</td>
+<td>Finder 双击、拖放一个文件</td>
+</tr>
+<tr>
+<td>选择 / 多选</td>
+<td>左键 / ⌘ 单击</td>
+<td>轻点 / ⌘ 轻点；测量模式按步骤捕获</td>
+</tr>
+<tr>
+<td>旋转</td>
+<td>中键拖动</td>
+<td>⌥ 左键拖动</td>
+</tr>
+<tr>
+<td>平移</td>
+<td>⇧ 中键拖动</td>
+<td>⇧ ⌥ 左键拖动或双指滚动</td>
+</tr>
+<tr>
+<td>缩放</td>
+<td>滚轮，以指针为中心</td>
+<td>捏合；不支持原生手势时提供 ⌘ 加号 / 减号</td>
+</tr>
+<tr>
+<td>适应 / 聚焦选中</td>
+<td>F / ⇧F</td>
+<td>工具栏、右键「定位」</td>
+</tr>
+<tr>
+<td>隐藏 / 隔离 / 恢复隔离</td>
+<td>H / I / ⇧I</td>
+<td>树右键；「显示全部」为单独动作</td>
+</tr>
+<tr>
+<td>测量 / 剖切</td>
+<td>M / S</td>
+<td>工具栏选择具体模式</td>
+</tr>
+<tr>
+<td>取消</td>
+<td>Esc</td>
+<td>第一次取消未完成输入，再次退出工具，普通状态清选择</td>
+</tr>
+<tr>
+<td>截图 / 导出 GLB</td>
+<td>⌘⇧P / ⌘⇧E</td>
+<td>文件菜单，显式显示输出范围</td>
+</tr>
+</tbody>
+</table></div>
+<p>触控板捏合与合成滚轮不能处理两次。区分带 pixelDelta 的连续滚动与实体滚轮，提供「滚动用于缩放」切换。拖动超过系统拖动阈值后不触发点击。触控板快捷键在真实 Mac 上复测后再冻结。</p>
+<h2>相机约定</h2>
+<p>方向均指「从眼睛看向目标」；世界 X、Y、Z 为右手系，Z 竖直。正交为初始投影。标准视图按<strong>世界坐标</strong>定义，若文件的车头轴不同，界面同时显示观察轴，避免以名称误导。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>视图</th>
+<th>观察方向</th>
+<th>屏幕上方</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>前 / 后</td>
+<td>+Y / −Y</td>
+<td>+Z</td>
+</tr>
+<tr>
+<td>左 / 右</td>
+<td>+X / −X</td>
+<td>+Z</td>
+</tr>
+<tr>
+<td>俯 / 仰</td>
+<td>−Z / +Z</td>
+<td>+Y</td>
+</tr>
+<tr>
+<td>等轴测</td>
+<td>从 (1,−1,1) 看向原点，对目标平移</td>
+<td>+Z 在像平面上的投影</td>
+</tr>
+</tbody>
+</table></div>
+<p>适应窗口只看可见几何，排除三轴、标注和辅助平面，保留约 8% 边缘空间。全隐藏时保留相机并提示恢复。缩放和旋转不移动零件本身。正交和透视如均实现，尺寸结果仍使用世界坐标。</p>
+<h2>装配操作的状态</h2>
+<ul>
+<li>树和视口用同一个选择模型。单选视口时只展开目标路径；搜索只过滤树，不改变三维可见性。点击重名节点时属性区显示完整路径和实例序号。</li>
+<li>显隐在叶实例上保存，父节点汇总为三态。隔离时保存显隐快照，只显示选定可见实例及其子树。重复隔离替换目标但保留第一份快照。「恢复隔离」还原进入前状态；「显示全部」清空隔离和隐藏。隔离时对其他对象的操作不写入原快照。</li>
+<li>透明为临时显示覆盖，默认 65% 透明，可恢复。透明对象仍可选，必要时通过树选择被遮挡对象。视图覆盖不改基础颜色和导出模型。</li>
+<li>被隐藏对象从当前选择和未完成测量中移除。固定结果在列表保留，引用对象不可见时隐藏对应三维标注并标明原因。</li>
+</ul>
+<h2>测量交互</h2>
+<ol type="1">
+<li>单击 M，默认进入上一次使用的工具。右栏提示「选取第一个圆边」等具体动作，当前模式只允许合适的顶点、边、面或实体。</li>
+<li>悬停时显示候选名称与类型，已选 A、B 用两种颜色和字母区分。无效点击给出原因并停留在当前步骤。选错可后退一次。</li>
+<li>得到结果后显示模式、对象路径、原始数据类型、数值及单位。双对象提供「交换 A/B」。复制时包含模式和单位，XYZ 分量保留符号。</li>
+<li>「固定」生成编号并启动同一模式的新一轮选择。固定标注跟随投影重绘，文字保持可读，辅助线不参与拾取或 FitAll。会话清单支持删除单项和清空全部。</li>
+<li>换文件成功后清除旧选择、固定结果和剖切状态。若有固定数据，替换前提示仅保存在当前会话，提供「先截图」。取消或失败不清空旧状态。</li>
+</ol>
+<p><strong>示例卡片</strong>　F01 上侧两圆边按左至右选中。主值「圆心距 80.00 mm」，次值「A Ø6.50　B Ø6.50」，分量「ΔX +80.00　ΔY 0.00　ΔZ 0.00 mm」。如果改为两条圆边的「最小距离」，主值应该变成 73.50 mm。</p>
+<h2>剖切与输出</h2>
+<ul>
+<li>M5 单个活动剖切平面，选择 XY / YZ / XZ。用世界坐标位置输入或滑条控制，默认模型对应轴中点。正向保留坐标大于等于设定值的一侧，翻转后相反。显示数值和保留方向。</li>
+<li>剖切仅影响显示，默认剖面盖板关闭。支持盖板时允许切换；开放曲面不强行封闭。不可点选被裁掉的几何或盖板。若后端无法保证，剖切时禁用新增拾取并显示原因，保留原结果。</li>
+<li>PNG 默认当前视口物理分辨率，包含当前剖切和可见固定标注，不含面板、临时悬停和光标。文件名默认「模型名_视图.png」。GLB 导出按钮写明「完整模型，含隐藏零件」，不带临时剖切、标注、透明度。</li>
+<li>确认覆盖，拒绝覆盖输入模型。写入临时文件并验证后再替换。取消或失败保留原有目标文件。</li>
+</ul>
+<h2>异常和空状态</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>情况</th>
+<th>面向用户的反馈</th>
+<th>行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>尚未打开</td>
+<td>拖入 STEP 文件，或按 ⌘O</td>
+<td>可查看支持格式和单位约定</td>
+</tr>
+<tr>
+<td>解析中</td>
+<td>正在读取 / 转换 / 准备显示，可取消</td>
+<td>旧文档保持可恢复，避免加载两份新任务</td>
+</tr>
+<tr>
+<td>解析失败</td>
+<td>文件不完整或格式无法识别，当前模型已保留</td>
+<td>提供简短诊断与重试</td>
+</tr>
+<tr>
+<td>缺少引用</td>
+<td>模型不完整，列出缺失项数量</td>
+<td>不给整车总体尺寸或完整导出承诺</td>
+</tr>
+<tr>
+<td>无法识别圆</td>
+<td>请选择圆形边线；当前对象为样条或网格</td>
+<td>不自动拟合</td>
+</tr>
+<tr>
+<td>单位未知</td>
+<td>请选择源单位，或仅预览</td>
+<td>未确认时禁用尺寸和有比例的导出</td>
+</tr>
+<tr>
+<td>大模型资源不足</td>
+<td>显示已完成阶段与可选简化显示</td>
+<td>可取消或降低显示精度，不静默丢件</td>
+</tr>
+</tbody>
+</table></div>
+</section><section id="arch"><div class="filename">docs/03-architecture.md</div><h1>03　架构、数据与运行约束</h1>
+<p>第一阶段采用单进程桌面程序。保持文档、几何运算、视口、业务状态和界面之间有明确边界。无需 Node、WebView、业务服务器、数据库、ROS 或运行时 Python。</p>
+<h2>模块与构建目标</h2>
+<p>建议在当前目录创建 CMakeLists.txt、CMakePresets.json、cmake/、src/、tests/、resources/。以下目标名同时用于开发计划和自动化命令。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>目录 / 目标</th>
+<th>责任和关键对象</th>
+<th>允许的依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>src/core · rcv_core</td>
+<td>公共 ID、单位、诊断、工具模式、测量结果与可见性状态</td>
+<td>标准库，必要时 QtCore；无 QWidget</td>
+</tr>
+<tr>
+<td>src/cad · rcv_cad</td>
+<td>ImportService、DocumentStore、XdeWalker、GeometryResolver、MeasureService、GlbWriter</td>
+<td>core、OCCT 数据交换和几何计算</td>
+</tr>
+<tr>
+<td>src/view · rcv_view</td>
+<td>ViewportHost、SceneRegistry、PickController、Camera、ClipController、标注投影</td>
+<td>core、cad 提供的只读几何接口、Qt Gui/Widgets、OCCT AIS/V3d</td>
+</tr>
+<tr>
+<td>src/platform/macos</td>
+<td>NSView 桥、Finder 打开、应用资源路径</td>
+<td>Qt + 最小 Objective-C++；纳入 view 或 app</td>
+</tr>
+<tr>
+<td>src/app · EasyViewer</td>
+<td>主窗口、文档切换、命令和操作状态、设置、错误呈现</td>
+<td>core、cad、view、Qt Widgets</td>
+</tr>
+<tr>
+<td>tests/ · rcv_tests / rcv_probe</td>
+<td>CTest 单元和文件集成测试；无界面数值报告入口</td>
+<td>生产 core 和 cad，测试程序不链接主窗口</td>
+</tr>
+</tbody>
+</table></div>
+<p>同一依赖只在 cmake/ 中适配一次。OCCT 版本差异隔离在 cad 与 view 的薄包装，避免到处散布版本条件。无显示器的测试机也应能运行测量测试。不要让几何库依赖 QApplication，也不在窗口类中直接遍历 XDE。</p>
+<h2>核心数据契约</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>对象</th>
+<th>至少包含</th>
+<th>生命周期 / 不变量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DocumentSnapshot</td>
+<td>generation、文档所有权、源格式、单位证据、完整性、警告、根节点</td>
+<td>每次成功打开新建；生命周期覆盖所有视图引用</td>
+</tr>
+<tr>
+<td>Definition</td>
+<td>definitionId、原始标签、局部几何、基础颜色、几何能力</td>
+<td>一份定义可对应多个实例。保留局部拓扑自身的位置</td>
+</tr>
+<tr>
+<td>Occurrence</td>
+<td>instanceId、父 ID、引用路径、definitionId、localToParent、localToWorld、显示名</td>
+<td>路径含实例如装配链上的组件标签；不得按名称去重</td>
+</tr>
+<tr>
+<td>SubshapeRef</td>
+<td>generation、instanceId、类型、文档内子形状索引、位置语义</td>
+<td>只对当前文档有效；关闭即失效。不能跨导入保存指针</td>
+</tr>
+<tr>
+<td>RenderBinding</td>
+<td>AIS 对象或 owner、instanceId、子形状映射</td>
+<td>可重建；只在 UI 线程访问</td>
+</tr>
+<tr>
+<td>ViewState</td>
+<td>相机、选择、实例显隐、隔离快照、透明度、剖面</td>
+<td>与几何文档分离，导出时不污染源模型</td>
+</tr>
+<tr>
+<td>Measurement</td>
+<td>模式、引用 A/B、值、分量、单位、锚点、诊断、数据类别</td>
+<td>几何计算用 double；格式化放在界面层</td>
+</tr>
+</tbody>
+</table></div>
+<p>接口按职责定义，名称可调整，但调用方向保持单向。下面是契约示意，不是 OCCT API 声明。</p>
+<pre class="cpp"><code>ImportOutcome importModel(const ImportRequest&amp;, ProgressSink&amp;, CancelToken);
+WorldEntity resolve(const DocumentSnapshot&amp;, const SubshapeRef&amp;);
+MeasureOutcome measure(const DocumentSnapshot&amp;, const MeasureRequest&amp;);
+ExportOutcome exportGlb(const DocumentSnapshot&amp;, const ExportRequest&amp;);</code></pre>
+<p>每个 Outcome 包含状态码、可选值和警告。错误不得用 0 mm 或空模型代替。稳定状态码建议包含 UnsupportedFormat、MissingReference、InvalidInput、UnitUnknown、EmptyModel、Cancelled、StaleSelection、UnsupportedGeometry、ComputationFailed、WriteFailed。</p>
+<h2>打开文件的完整路径</h2>
+<ol type="1">
+<li>应用菜单、拖放、Finder 的 QFileOpenEvent 进入同一控制器。启动时窗口尚未准备好则缓存请求。先判断文件可读性、后缀（不区分大小写）、格式基本特征和可接受的资源开销。</li>
+<li>分配递增 requestId。后台串行队列一次处理一个解析任务。新请求令旧请求过期，只保留最后一个待处理请求；取消也让 token 失效。不要让延迟完成的旧任务覆盖新文档。</li>
+<li>worker 独占新建的 XCAF 文档和 Reader。应用级注册或全局初始化只做一次；避免并发修改 Interface_Static、自动命名等全局设置。若 OCCT 版本存在共享状态，串行化相关操作。</li>
+<li>STEP 采用 STEPCAFControl_Reader，按已安装头文件启用名称与颜色，检查 ReadFile 返回值、Transfer 结果、根标签数及有效几何数。读入失败、部分读入、零几何分开处理。记录单位来源；F03 证明换算没有遗漏或重复。</li>
+<li>通过 XCAFDoc_DocumentTool 获取 ShapeTool、ColorTool。遍历自由根及每层直接子项，解析引用和位置。允许多个自由根；没有装配结构时按实际内容显示。设置递归路径环检测、深度及实例预算，禁止把合法的重复实例当作循环。</li>
+<li>汇总外部引用、丢失颜色和异常拓扑。有外部依赖时仅使用已授权的本地文件范围；若读取器会自动解析外部路径，先验证可限制行为，再启用多文件支持。V1 可只接受自包含文件，拒绝越界、网络或缺失引用并提示合并另存。避免用简单字符串替换改写 STEP。</li>
+<li>在独占状态完成必要的三角化和形状索引，以只读方式移交。UI 分批创建显示对象，确认有效后再替换旧视口，统一清空旧状态。取消、失败和异常保留旧文档。内存不足时先由用户决定是否关闭旧模型再加载；不擅自丢弃当前工作。</li>
+<li>在工作线程边界和 UI 命令边界捕获 Standard_Failure、标准异常及可识别的取消状态。向用户提供动作建议，日志仅记录脱敏诊断。原生进程故障不能依靠 C++ try/catch 保证恢复；若后续需隔离不受信任 CAD 文件，再评估独立解析进程。</li>
+</ol>
+<h2>最容易出错的实例变换</h2>
+<p>同一零件可能在多个子装配中复用。<strong>定义共享，实例有独立路径和位置。</strong> 约定列向量，世界点等于父级至世界变换乘以实例至父级变换，再乘局部点。先绕局部原点旋转，再按父系平移。</p>
+<ul>
+<li>推荐沿引用链用 GetComponents、GetReferredShape 和 GetLocation 取实例路径，读取定义几何。累计组件位置只乘一次，保留定义形状内部的位置。根节点非单位位置以相同规则处理。</li>
+<li>如果采用 GetShape(component)，组件位置可能已在返回值中。不要随后又乘一次组件位置。明确记录哪一级已包含，统一由 GeometryResolver 返回世界几何。</li>
+<li>可选用已经定位的世界形状创建 AIS_Shape，或用局部几何加显示变换。两者择一。拾取 owner 可能已经携带位置，先反查实例和定义子形状，再调用统一解析器，不能把相机或显示位置再叠加到几何结果。</li>
+<li>在 F02 中，子装配旋转 +90°，其第二块相对第一块沿局部 +X 平移 45 mm。期望世界位移 (0,45,0)，两中心分别为 (100,25,22) 和 (100,70,22)。若结果为 (45,0,0)，先查父子变换相乘顺序。</li>
+<li>有限面和边的自身位置、方向由 OCCT 适配器处理。颜色优先保留可用的实例及子形状样式、定义样式，再回退到应用默认色。不能从颜色反推实例身份。复杂样式可用 XCAFPrs 工具收集后实测。</li>
+</ul>
+<h2>渲染、选择与并发</h2>
+<ul>
+<li>视图链由图形驱动、V3d_Viewer、V3d_View、AIS_InteractiveContext 和 macOS 窗口桥组成。所有显示、选择、更新、窗口释放都在 GUI 线程。初始化和关窗顺序见 04 章。</li>
+<li>首轮按叶实例建立 AIS 映射，避免全装配合成一个不可分选的网格。显示大量对象时合并刷新，按时间片插入；选择模式只按当前工具开启，避免常驻所有面、边、点的敏感实体。</li>
+<li>UI 选择通过控制器驱动树和视口，使用来源标记或 QSignalBlocker 防止反馈循环。重建显示对象不改变业务 ID。拖动相机时合并重绘，避免每个鼠标事件触发整树刷新。</li>
+<li>一个 TopoDS_Shape 的值复制可能仍共享底层数据。文档发布后禁止后台对同一拓扑重新剖分、清网格或修复。只读请求也要确认所调用的算法不会懒写共享缓存。耗时导出或计算采用独占调度或独立深拷贝，必要时序列化并暂停相关操作。</li>
+<li>取消优先对可用的进度 API 发请求；不可中断的阶段显示「取消中」，在安全边界丢弃结果。窗口关闭前禁止新任务、使回调失效、等待工作结束，再释放上下文和文档；不得 terminate 正在读文件的线程。</li>
+</ul>
+<h2>交换格式与缓存</h2>
+<ol type="1">
+<li>IGES 先验证面和边，未缝合曲面按原状保留。STL 不强制把每个三角形变为独立 B-Rep 面。GLB 使用 RWGltf_CafReader 或等价路径，检查当前构建所需的 JSON 支持。网格显示与 CAD 共用相机和树，单独标记可用测量模式。</li>
+<li>定义内部毫米、右手 Z 向上。GLB 导出关系为 (x,y,z) → (x,z,−y)/1000，逆变换为 (X,Y,Z) → (X,−Z,Y)×1000。通过坐标转换器或手工变换二选一；节点矩阵、方向向量和几何数据保持一致。此约定不会自动猜测供应商的车头朝向。</li>
+<li>GLB 用 RWGltf_CafWriter 前确保有效三角化，复用可用的装配与颜色。若重新剖分，在独立副本上进行。不可导出的纯线框、部分缺件、未识别单位须明确提示。检查文件可读、非空、有三角形并抽查顶点与实例世界位置。</li>
+<li>V1 只做会话内定义复用，单位、算法版本和显示精度属于缓存键。QSettings 存视图偏好和窗口位置，可关闭最近记录。没有实测收益前不引入磁盘几何缓存、SQLite 或多进程通信。</li>
+</ol>
+</section><section id="mac"><div class="filename">docs/04-macos.md</div><h1>04　macOS 工程搭建与视口验证</h1>
+<h2>T01　先确认当前机器</h2>
+<p>首选 Apple Silicon 原生构建。如果实际 Mac 是 Intel，先检查同架构 Qt 与 OCCT 是否可得，不强行构建 arm64。禁止在 Rosetta 下误混 x86_64 和 arm64 依赖。网络只用于开发依赖获取。以下命令从解压根目录运行。</p>
+<pre class="sh"><code>bash tools/doctor_macos.sh
+python3 tools/check.py</code></pre>
+<p>探测脚本只打印环境线索，不进行安装、升级或系统设置。把 macOS、芯片、Rosetta、Xcode / CLT、SDK、Apple Clang、CMake、Ninja、Qt、OCCT、路径和来源写入本机记录。共享给他人时脱敏。版本以本机编译及运行日志为准。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>初始选择</th>
+<th>验证要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>工具链</td>
+<td>Apple Clang，C++20，CMake 3.24+，Ninja</td>
+<td>编译最小程序并运行 CTest，CMake 能识别 OBJCXX</td>
+</tr>
+<tr>
+<td>Qt</td>
+<td>Qt6 Core、Gui、Widgets、Test；备用桥才加 OpenGL、OpenGLWidgets</td>
+<td>Qt 配置和部署工具来自同一安装</td>
+</tr>
+<tr>
+<td>OCCT</td>
+<td>优先试用现有稳定 8.0.x；已有 7.9.x 可单独建目录验证</td>
+<td>读取实际包配置、头文件、导出目标、资源、glTF 支持和架构</td>
+</tr>
+<tr>
+<td>macOS</td>
+<td>先在本机运行，分发下限由依赖共同决定</td>
+<td>不以 CMake 一个变量宣称降级支持；核验所有库的最低系统与第二台 Mac</td>
+</tr>
+<tr>
+<td>版本控制</td>
+<td>Git 可选；独立 build/ 和本地 CMakeUserPresets.json</td>
+<td>不将用户绝对路径写进共享配置</td>
+</tr>
+</tbody>
+</table></div>
+<p>调研时 Homebrew 页面列出 qtbase 6.12.1、opencascade 8.0.2。Qt 6.12 的 macOS 支持表列出 Xcode 16（macOS 15 SDK）或以上、macOS 14.4 或以上。实际 Homebrew 预编译包可能有更高系统下限。<strong>这是候选组合，尚未在目标 Mac 编译验证。</strong> 依赖更新时重新查看 09 章链接，记录真正跑通的一组并固定 CI 与文档。</p>
+<h2>缺依赖时</h2>
+<ol type="1">
+<li>先找 Xcode、Qt 官方 SDK、现有 Homebrew 前缀或本地自编译 OCCT。后续依赖尽量使用同一架构、同一 C++ 运行库、兼容的最低部署版本。</li>
+<li>若已有 Homebrew 且这几项都缺失，可按下列示例安装。按实际缺项删减，不执行全局升级。缺 Apple 开发工具时先按 Qt 当前支持表补齐匹配版本的 Xcode 和 SDK。</li>
+<li>若 OCCT 包缺少可视化、数据交换或 GLB 能力，单独安装到自有前缀，核对版本对应的构建选项、第三方依赖和资源目录。不要改系统全局搜索路径去掩盖打包问题。</li>
+</ol>
+<pre class="sh"><code>brew install cmake ninja qtbase opencascade</code></pre>
+<h2>T02　发现包并建立工程</h2>
+<p>以下为 Homebrew 示例。Qt 官方 SDK 用户将 qt_root 改为包含 lib/cmake/Qt6 的实际前缀。自编译 OCCT 用户将 occ_root 改为其安装前缀。若搜索结果有多项，检查其版本和架构再选定，不直接取第一项。</p>
+<pre class="sh"><code>qt_root="$(brew --prefix qtbase)"
+occ_root="$(brew --prefix opencascade)"
+find -L "$qt_root" -name Qt6Config.cmake -print
+find -L "$occ_root" -name OpenCASCADEConfig.cmake -print</code></pre>
+<ul>
+<li>CMake 项目用 LANGUAGES CXX OBJCXX，CMAKE_CXX_STANDARD 20、CMAKE_CXX_STANDARD_REQUIRED ON。用 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Test) 与 find_package(OpenCASCADE CONFIG REQUIRED) 做第一轮探测。只有需要 FBO 桥时才增加相应组件。</li>
+<li>初次输出包变量、CMake 导入目标清单和 include 目录。先链接能创建长方体的几何子集，再按阶段加入视图、XDE、STEP、IGES、网格模块。不要假定存在单个 OpenCASCADE::OpenCASCADE。不同大版本的句柄、库名与头文件布局应按本机导出核对。</li>
+<li>将真实目标封装成本项目的 INTERFACE 目标，例如 rcv_occt_geometry、rcv_occt_exchange、rcv_occt_view。在 cmake/ 下集中维护。不要无差别链接 DRAW、测试工具或全部可选库。</li>
+<li>使用 qt_standard_project_setup 或等效自动 MOC 设置。qt_add_executable 配合 MACOSX_BUNDLE；指定输出名 EasyViewer，建议让 bundle 放在构建目录顶层。启用 CTest，至少包含一个非 GUI 几何测试。</li>
+<li>生成共享预设时只写通用生成器和相对路径。换架构、SDK 来源或 OCCT 大版本时用新目录，不复用旧 CMakeCache。</li>
+</ul>
+<p><strong>本包未附应用工程。</strong> 以下合同命令在 T02 创建源码后执行。若默认搜索失败，另传 -DQt6_DIR 和 -DOpenCASCADE_DIR，值为配置文件所在目录。实际产物不同则同步修改运行说明。</p>
+<pre class="sh"><code>cmake -S . -B build/dev -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_PREFIX_PATH="$qt_root;$occ_root" -DBUILD_TESTING=ON
+cmake --build build/dev --parallel 4
+ctest --test-dir build/dev --output-on-failure
+open build/dev/EasyViewer.app</code></pre>
+<h2>M1　先验证真实图形宿主</h2>
+<p>在编写完整菜单前验证一条稳定路线。将两种实现封装到同一个 ViewportHost 接口，实际只保留通过验证的主实现。</p>
+<h3>路线 A · OCCT 管理原生窗口</h3>
+<ol type="1">
+<li>独立 QWidget 作为原生子视图，设置原生窗口属性。待视图已挂接窗口、尺寸非零后，在 .mm 桥中核实 Qt 的原生句柄对应有效 NSView。由 Cocoa_Window 包装现有 NSView。Qt 保有视图生命周期；不要创建第二个顶层窗口或重复释放桥接对象。</li>
+<li>建立 OpenGl_GraphicDriver、V3d_Viewer、灯光、V3d_View、AIS_InteractiveContext 和窗口绑定。只由 OCCT 管理该绘图面的上下文。检查首次曝光、背景清屏、原生子视图与 Qt 控件遮挡关系。</li>
+<li>显示带不同面色的 40 × 30 × 20 mm 长方体和三轴，正交相机 FitAll。支持旋转、缩放、顶点拾取，单独做出可复现的视图试验。若采用原生子窗口，固定标注优先用同一个 OCCT 视图绘制，避免 Qt 叠层被挡。</li>
+<li>resize、曝光、最小化恢复、屏幕变化或句柄变化后重新查询尺寸。按需 MustBeResized、重绑并排队 Redraw。关窗先停计时器、事件和回调，在原生视图仍存活时解除显示、释放视图与图形资源。</li>
+</ol>
+<h3>路线 B · Qt 管理 OpenGL 上下文</h3>
+<p>若 A 出现无法消除的黑屏、叠层或上下文问题，建立隔离试验。用 QOpenGLWidget，初始化时核对上下文支持和像素格式，OCCT 外部上下文及渲染目标桥接到 <strong>Qt 当前的 FBO</strong>。Qt 负责呈现，禁止双方重复交换缓冲。不能假设 FBO 为 0；尺寸、父窗口和上下文变化可改变 FBO。资源创建、重绑与销毁均需相应上下文 current。先通过同一套测试，再决定替换。</p>
+<h3>高 DPI 与输入</h3>
+<ul>
+<li>记录控件逻辑尺寸、窗口实际 devicePixelRatio、OCCT 拾取坐标域尺寸及 backing 像素。不要盲目乘 2。以实际拾取域宽高和控件逻辑宽高之比换算，必要时扣除边距，并约束到有效像素索引。只在统一桥中做一次 Y 轴约定转换。</li>
+<li>推荐用同一 CameraAdapter 承担命中点投影、悬停、点选、框选及标注坐标。验证先投影已知顶点，再回点。可见顶点在视口中央与四个象限都要命中相同对象；投影回差目标不超过 2 个逻辑像素。</li>
+<li>在 1× 与 2× 或可用的两种缩放下测试拖跨屏幕、最大化、窗口来回缩放、休眠唤醒。只有一个屏幕时记录缺项。没有图形会话时仍运行导入和几何测试，不能把 headless 测试当视图验证。</li>
+</ul>
+<h2>快速排错</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>现象</th>
+<th>先收集的证据</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>找不到 CMake 包</td>
+<td>配置文件实际路径、架构、缓存</td>
+<td>显式指定包目录，在新 build 子目录重配</td>
+</tr>
+<tr>
+<td>链接报未定义符号</td>
+<td>第一条报错、实际链接行、库切片</td>
+<td>查目标依赖与版本，不用全局链接目录兜底</td>
+</tr>
+<tr>
+<td>启动即退出</td>
+<td>从终端运行 bundle 内二进制，检查 dyld 和 Qt plugin 日志</td>
+<td>比对 Qt 及 Cocoa 插件来源、RPATH 和资源</td>
+</tr>
+<tr>
+<td>有菜单但视口黑屏</td>
+<td>NSView、曝光、尺寸、上下文、首帧事件</td>
+<td>简化到测试几何，核实渲染面唯一所有者</td>
+</tr>
+<tr>
+<td>鼠标偏移</td>
+<td>逻辑坐标、拾取域、DPR、Y 翻转、相机</td>
+<td>在四角投影回点，排除重复缩放</td>
+</tr>
+<tr>
+<td>交互正常但截图空白</td>
+<td>实际渲染目标与导出时上下文</td>
+<td>用当前视图离屏输出，单测图层合成</td>
+</tr>
+</tbody>
+</table></div>
+</section><section id="geometry"><div class="filename">docs/05-geometry.md</div><h1>05　测量定义与可信度</h1>
+<p>所有命令都需要先确定选中对象、位置语义和单位，再执行计算。选中屏幕像素只用于定位对象。圆心、直径、平面、顶点与最小距离均从实际几何取得。</p>
+<h2>统一约定</h2>
+<ul>
+<li>内部长度 mm，角度在算法层按 API 要求使用弧度，输出单位为度。双精度计算，保留未舍入的报告结果。UI 默认两位小数，可改为 0–6 位；显示负零时归零。坐标分量固定定义为 B 减 A。</li>
+<li>世界系右手 Z 向上。装配变换在 GeometryResolver 做一次。返回的顶点、圆心、直线和法向都必须在同一世界系；相机转动、显示透明或剖切不改变结果。</li>
+<li>默认实体测量读原始 B-Rep。只存在三角网格时仅提供「近似外形尺寸」，未知单位时不输出带单位结果。不得因为导入结果被包装成 TopoDS_Shape 就认定拥有解析曲面。</li>
+<li>选择状态依次为空、已选 A、已选 B、结果、固定或清空。单对象工具在 A 后计算。模式切换清空未完成输入。每次计算前验证 generation、实例存在性、拓扑类型、单位和几何能力。</li>
+<li>默认几何判断阈值建议取 OCCT 对应 Precision 值结合输入形状的局部容差；用于归一化的向量必须非零。平行判定初始角阈值 1e−7 rad，单独配置并用近阈值测试锁定。<strong>判断阈值、回归容差、UI 显示位数三者不得混用。</strong></li>
+</ul>
+<h2>测量工具</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>输入和结果</th>
+<th>实现要点</th>
+<th>无效输入</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>G01 顶点距离</td>
+<td>两个真实顶点；距离和 ΔXYZ</td>
+<td>BRep_Tool 取点。差向量长度为三维距离。允许不同实例上的拓扑等价顶点</td>
+<td>不接受任意屏幕交点。重复点明确提示重选，两个不同重合顶点可为零</td>
+</tr>
+<tr>
+<td>G02 直边长度</td>
+<td>一条有限直线边</td>
+<td>BRepAdaptor_Curve 检查类型和参数范围，取端点距离或受限曲线长度</td>
+<td>无限边、退化边不计算；弧长另设后续模式</td>
+</tr>
+<tr>
+<td>G03 圆径</td>
+<td>圆边或解析圆柱面；半径、直径</td>
+<td>BRepAdaptor_Curve 的圆或 BRepAdaptor_Surface 的圆柱面。圆弧显示「所在圆」，圆柱面显示「圆柱直径」</td>
+<td>不将任意圆柱自动标成孔；不把椭圆、圆锥或样条拟合成圆</td>
+</tr>
+<tr>
+<td>G04 圆心距</td>
+<td>两条圆边；两心距离、分量、各自直径</td>
+<td>获取所在圆中心，沿用 G01。若为不同高度的圆边，返回真实三维距离，显示 ΔZ</td>
+<td>圆柱面没有唯一圆心，提示选择孔口圆边。轴距另立工具</td>
+</tr>
+<tr>
+<td>G05 点至平面</td>
+<td>顶点和解析平面；法向距离及垂足</td>
+<td>取单位法向 n，面上一点 P。距离为 abs((A−P)·n)，垂足为 A−((A−P)·n)n</td>
+<td>使用无限延伸平面，投影超出边界时仍按平面计算并标明语义</td>
+</tr>
+<tr>
+<td>G06 平行面间距</td>
+<td>两个平面；无符号垂距</td>
+<td>用两单位法向叉积和点积确认平行或反平行，再执行 G05</td>
+<td>非平行提示改用夹角或最小距离；不可静默返回 0</td>
+</tr>
+<tr>
+<td>G07 平面夹角</td>
+<td>两个平面；0°–90° 的小夹角</td>
+<td>atan2(叉积模, abs(点积)) 转度。法向反转不改变值</td>
+<td>曲面或零法向拒绝；不声称是有向二面角</td>
+</tr>
+<tr>
+<td>G08 世界包围盒</td>
+<td>有效选中实例、选中子树或整份模型；min、max、XYZ 跨度</td>
+<td>CAD 可用 BRepBndLib::AddOptimal，明确 useTriangulation=false、useShapeTolerance=false。对集合并集取范围；网格用世界顶点</td>
+<td>非有限或空盒不输出。明确「世界轴对齐」，不等同最小定向盒</td>
+</tr>
+<tr>
+<td>G09 最小距离</td>
+<td>两个有限边、面或两个实体；非负最小距离和见证点</td>
+<td>BRepExtrema_DistShapeShape，对有效且完成的求解检查 IsDone、解数、Value 及可用见证点。多解任选一对有效点</td>
+<td>失败返回原因；零值只表示该度量下没有正间隔，不能据此报告穿透量或无干涉</td>
+</tr>
+</tbody>
+</table></div>
+<p>G08 的「整份模型」包含隐藏件，与当前选择和「适应可见范围」分开。测量多个选中父子节点时按实例去重。G09 的实体包含、接触和相交情况可能没有适合显示的唯一见证点；先明确算法语义，不能拿两个可见面的距离冒充实体间隙。体积、质量、轴线间距和干涉归后续。</p>
+<h2>容易混淆的数值</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>选择与模式</th>
+<th>预期结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>F01 两个上侧圆边</td>
+<td>G04 圆心距</td>
+<td>80 mm，Δ=(80,0,0) mm</td>
+</tr>
+<tr>
+<td>F01 同一对圆边</td>
+<td>G09 最小距离</td>
+<td>73.5 mm，两半径各 3.25 mm</td>
+</tr>
+<tr>
+<td>F01 对角两个顶点</td>
+<td>G01，(0,0,0) 到 (120,60,8)</td>
+<td>√18064 mm，Δ=(120,60,8) mm</td>
+</tr>
+<tr>
+<td>F01 一高一低的两个孔口</td>
+<td>左上到右下圆心</td>
+<td>√6464 mm，Δ=(80,0,−8) mm</td>
+</tr>
+<tr>
+<td>F01 同一孔上下边</td>
+<td>G04</td>
+<td>8 mm；若按轴线距离则为另一种量</td>
+</tr>
+<tr>
+<td>F02 两块</td>
+<td>G09 实体、G08 单块</td>
+<td>间隙 15 mm；块世界跨度 (20,30,12) mm</td>
+</tr>
+<tr>
+<td>F02 底板顶面与块底面</td>
+<td>G06</td>
+<td>10 mm；平移或旋转相机结果不变</td>
+</tr>
+<tr>
+<td>F04 斜面与底面</td>
+<td>G07、G06</td>
+<td>45°；G06 拒绝非平行输入</td>
+</tr>
+</tbody>
+</table></div>
+<h2>保证计算与显示解耦</h2>
+<ol type="1">
+<li>对 F01 用粗、细两档显示离散参数分别做 G03 和 G04，原始几何结果必须在同一容差内。改变视图缩放、视口大小、显示精度再复测。</li>
+<li>对 F02 两块分别从树和视口选取。比较 instanceId、世界包围盒和数值。交换 A/B，距离保持，带符号分量反转。</li>
+<li>对 F03 读取文档和文件的单位证据，再测长边。<strong>50.8 mm</strong> 表示已正确转换；2 mm 说明漏换算；1290.32 mm 应先查重复乘 25.4。</li>
+<li>若源格式存在混合单位，将其交给已验证的导入转换路径，记录每个几何上下文的来源。不得对已归一的整个文档再统一乘比例。单位不明时由用户确认，不能猜测数值并发出精确报告。</li>
+<li>测量报告同时保留模式和结果类别，例如 analytic、brep、mesh_approx。界面和截图可简写为「圆几何」「实体计算」「网格近似」。</li>
+</ol>
+<h2>状态与异常测试</h2>
+<ul>
+<li>给出 A 后取消，不能沿用上一轮 B；一次测量失败不能让旧值留在主结果位。</li>
+<li>模型替换、对象隐藏、显示重建、异步返回均需检查 ID 是否仍有效。引用失效时丢弃迟到结果。</li>
+<li>检验空实体、边界容差、相切、极小半径、近平行、反向法线、大坐标和同名实例。设置明确的「计算未收敛」「无法识别解析圆」等错误。</li>
+<li>量测结果只描述数模几何。实际加工精度、车辆安全距离和制动性能不在软件验收范围内。</li>
+</ul>
+</section><section id="plan"><div class="filename">docs/06-plan.md</div><h1>06　开发顺序、工时和完成条件</h1>
+<p>按一位熟悉 C++ 的开发者配合本地 Codex、现有 Mac 可用估算。每行工时是整个里程碑的全职开发人日，涵盖编码、测试和排错，不是交付承诺。签名资质等待、依赖源代码适配、复杂供应商文件修复和需求变更单独评估。M1、M3、M5 结束时按实际工作量重新估算。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>节点</th>
+<th>任务</th>
+<th style="text-align: right;">人日</th>
+<th>必须交出的结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M0 环境</td>
+<td>T01–T02</td>
+<td style="text-align: right;">1–2</td>
+<td>可重复构建的 app 及 headless CTest</td>
+</tr>
+<tr>
+<td>M1 视图</td>
+<td>T03–T05</td>
+<td style="text-align: right;">3–6</td>
+<td>原生可见视口、可靠的高 DPI 拾取</td>
+</tr>
+<tr>
+<td>M2 导入</td>
+<td>T06–T08</td>
+<td style="text-align: right;">4–7</td>
+<td>STEP 读取、单位归一、文件切换与取消</td>
+</tr>
+<tr>
+<td>M3 装配</td>
+<td>T09–T11</td>
+<td style="text-align: right;">4–7</td>
+<td>层级树、独立实例、显隐、颜色、搜索</td>
+</tr>
+<tr>
+<td>M4 测量</td>
+<td>T12–T15</td>
+<td style="text-align: right;">6–11</td>
+<td>九类测量、数值报告与几何回归</td>
+</tr>
+<tr>
+<td>M5 评审</td>
+<td>T16–T18</td>
+<td style="text-align: right;">4–7</td>
+<td>固定结果、剖切、PNG、STEP 内测版</td>
+</tr>
+<tr>
+<td>M6 交换</td>
+<td>T19–T21</td>
+<td style="text-align: right;">4–8</td>
+<td>IGES/STL/GLB 和 GLB 导出</td>
+</tr>
+<tr>
+<td>M7 交付</td>
+<td>T22–T25</td>
+<td style="text-align: right;">5–10</td>
+<td>性能记录、独立 app、使用文档和发布判据</td>
+</tr>
+</tbody>
+</table></div>
+<p>累计到 M5 约 <strong>22–40 人日</strong>，完整 V1 约 <strong>31–58 人日</strong>。预算优先保护 M1 的视口可靠性、M3 的实例正确性、M4 的数值正确性。界面主题、材质、爆炸和新格式不应挤占这些验证工作。</p>
+<h2>M0　构建起点</h2>
+<ul>
+<li><strong>T01 · 环境清点</strong>　按照 04 章运行预检，记录架构和 SDK，检查当前工程有无用户修改。将依赖来源和缺失项列入工作记录。输入校验能发现损坏样件。</li>
+<li><strong>T02 · 可复现工程</strong>　创建 CMake 目标、基础主窗口和最小 CTest。测试用 OCCT 创建已知长方体并确认其边长和体积。进入新的空构建目录再配置一次，确保没有只存在于 IDE 的路径。</li>
+</ul>
+<p>出口为 QA01–QA02。若图形会话暂缺，至少让无界面测试先通过。</p>
+<h2>M1　验证图形宿主</h2>
+<ul>
+<li><strong>T03 · 视口桥</strong>　按 04 章从原生 NSView 路线开始。设置视图灯光、非对称长方体、坐标三轴。实测曝光和尺寸变化。遇到黑屏以最小重现隔离宿主问题。</li>
+<li><strong>T04 · 相机与事件</strong>　完成旋转、平移、缩放、标准视图、适应窗口及着色带边线切换。实现鼠标和无中键路径，增加相机方向测试。</li>
+<li><strong>T05 · 拾取和销毁</strong>　用已知点做投影回点，测试悬停和选中一致、跨屏与重建；重复开关窗口检查悬空回调。写下宿主路线与真机证据。</li>
+</ul>
+<p>出口为 QA03–QA06。此时就交付第一个可操作 app。若实机项未验证，允许继续 T06、T07 和几何测试，但别标记本阶段通过。</p>
+<h2>M2　STEP 文件打开</h2>
+<ul>
+<li><strong>T06 · 导入管线</strong>　接入 STEPCAF，使用独立 XDE 文档，导入 F01/F03。实现 source unit、内部单位、完整性和警告。提供可测试的模型范围计算。</li>
+<li><strong>T07 · 第一次数值比较</strong>　创建 rcv_probe，按 07 章输出 M2 的累计指标。验证 F01 的实体数、尺寸、F03 的英制转换。补上损坏、空文件和未知格式测试。</li>
+<li><strong>T08 · 文档事务</strong>　菜单、拖放共用入口。添加进度、取消、快速连开、失败回退和关闭逻辑。验证中文及含空格路径。Finder 事件先接线，最终文件关联在 M7 确认。</li>
+</ul>
+<p>出口为 QA07–QA12。演示过程为打开 F01，换成 F03，再打开 F08，当前场景必须仍是英制块。</p>
+<h2>M3　装配与选择</h2>
+<ul>
+<li><strong>T09 · 定义和实例</strong>　构建层级、样式和实例世界位置。检查 F02 有三个叶实例，其中两块共享同一定义。检查 F09 展开 400 个叶实例，不因定义复用只显示一块。</li>
+<li><strong>T10 · 双向选择</strong>　树采用适合延迟展开的模型，带搜索和路径信息。建立实例与 AIS owner 映射，处理重名、重复实例及子形状。避免选中一个零件时整组变色。</li>
+<li><strong>T11 · 显示状态</strong>　实现父节点三态、隐藏、显示、隔离快照、恢复、清空隔离、透明和聚焦。检查换文档后状态清理和显隐对导出的影响。</li>
+</ul>
+<p>出口为 QA13–QA17 及 M3 数值报告。对照 F02 坐标是进入测量验收前的重要检查。</p>
+<h2>M4　精确测量</h2>
+<ul>
+<li><strong>T12 · 基础选择</strong>　实现 generation 校验、顶点 / 边 / 面 / 实体上下文与工具状态机。完成 G01、G02、G08。数值与展示独立，盲测修改过尺寸的长方体。</li>
+<li><strong>T13 · 圆与圆柱</strong>　完成 G03、G04。测试圆弧、圆柱、跨高度圆心、样条拒绝、交换选择顺序。选择两个不同实例时始终使用世界坐标。</li>
+<li><strong>T14 · 平面与间隙</strong>　完成 G05、G06、G07、G09。区分无限平面、有限边界和实体。测试非平行拒绝、零距离、包含和算法失败。</li>
+<li><strong>T15 · 数值闭环</strong>　将测量卡片、分量、复制功能及标注锚点接入相同生产服务。完成 M4 报告、相机不变性和粗细显示两档回归，核对 QA18–QA26。</li>
+</ul>
+<p>出口为 M4 比较器全通过、至少一轮真实交互复核。数值对但选错面仍判失败。</p>
+<h2>M5　评审与内测版</h2>
+<ul>
+<li><strong>T16 · 标注会话</strong>　固定两项以上测量结果，支持投影跟随、删除、隐藏关联和关闭提醒。文字不影响拾取。</li>
+<li><strong>T17 · 剖切</strong>　单一裁剪平面、轴向、位置、翻转、重置。检查实际可见面与拾取一致，必要时采用 02 章禁用策略。</li>
+<li><strong>T18 · 截图与内测</strong>　按当前视图导出 PNG，验证分辨率、标注、透明、剖切和覆盖失败处理，形成第一份内部运行说明。复跑 M4 和 QA27–QA30，记录整体耗时。</li>
+</ul>
+<h2>M6　辅助格式与轻量化</h2>
+<ul>
+<li><strong>T19 · IGES / STL</strong>　验证 F05 的开放曲面、F06 的单位选择和网格能力限制。补一个程序产生的 ASCII STL 与损坏 STL 负例。</li>
+<li><strong>T20 · GLB 预览</strong>　验证 F07 的轴、单位和网格状态。补充节点变换、缺少必需扩展、非自包含 GLB 的处理。</li>
+<li><strong>T21 · GLB 导出</strong>　对 F02 在隐藏一个块并开启剖切后导出，验证仍有三个叶实例。用独立读取方法核查米制尺寸和方向，重新导入 app。传入 M6 指标并核对 QA31–QA35。</li>
+</ul>
+<h2>M7　稳定性与发布</h2>
+<ul>
+<li><strong>T22 · 基准测试</strong>　Release 运行 F09 和已经获得本地授权的真实装配，记录读取、转换、剖分、首次可操作时间、帧时间、内存。凭数据决定优化。</li>
+<li><strong>T23 · 工程化修复</strong>　处理取消、内存、批量显示、长路径、临界精度和异常输入。回归测试加入最小可分享样件，避免客户文件进入版本库。复验 QA36–QA39。</li>
+<li><strong>T24 · 独立 app</strong>　生成 Info.plist 文件关联、图标、依赖闭包、资源与许可清单。按 08 章在无 Homebrew 的同架构 Mac 上验证。确认 QA40–QA42。</li>
+<li><strong>T25 · 发布决定</strong>　补齐用户指南、问题定位说明、变更记录、环境锁定信息和最终回归。按 QA43–QA44 形成通过、受限候选或阻塞结论。未授权时不发布到外部。</li>
+</ul>
+<h2>每次迭代的交付约定</h2>
+<ol type="1">
+<li>能在当前仓库执行构建、至少一个生产路径测试和上轮回归。</li>
+<li>对新增行为有明确失败路径，未做功能不显示为可用。修改交互后同步更新测试。</li>
+<li>更新 work/STATUS.md，列出任务 ID、验证记录和未测范围。使用本地证据指针，不在共享资料中放真实客户截图。</li>
+<li>若时间不足，先交付 M5，明确列出未支持的 M6/M7 工作。不要为了赶进度削减单位、显示坐标或测量正确性测试。</li>
+</ol>
+</section><section id="test"><div class="filename">docs/07-validation.md</div><h1>07　验收与性能基准</h1>
+<p><strong>先区分三个结论。</strong> 输入完好说明样件和清单可以继续使用。数值回归说明一组可复现计算得到预期结果。可交付还需要人工检查真实屏幕、操作、稳定性和打包环境。</p>
+<h2>测试入口</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>使用方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#samples">fixtures/README.md</a></td>
+<td>读尺寸、坐标和选取位置。F08 是故意损坏的负例</td>
+</tr>
+<tr>
+<td><a href="#checklist">qa/acceptance.csv</a></td>
+<td>44 条用例，按 ID、里程碑、需求、操作、合格条件和证据分列</td>
+</tr>
+<tr>
+<td><a href="qa/expected.json">qa/expected.json</a></td>
+<td>9 个文件哈希、50 个数值指标，selection 描述如何生成每项量值</td>
+</tr>
+<tr>
+<td><a href="tools/check.py">tools/check.py</a></td>
+<td>Python 3.9+ 标准库。只做输入检查和数字比较，不驱动应用</td>
+</tr>
+</tbody>
+</table></div>
+<pre class="sh"><code>mkdir -p work/local
+cp -n qa/acceptance.csv work/local/acceptance.csv
+python3 tools/check.py</code></pre>
+<p>从 QA01 开始在副本记录。状态可为「未测 / 通过 / 失败 / 受阻 / 不适用」。不适用需要写明范围依据。记录构建号、操作系统、硬件、复现步骤和证据相对路径。变更后重新测试受影响用例，勿覆盖上一版本的结果。</p>
+<h2>无界面报告契约</h2>
+<p>T07 开始创建名为 rcv_probe 的本地测试程序，最终在构建目录顶层可执行。它按固定命令参数接收样件目录、里程碑、输出路径。调用生产导入、实例解析和测量服务。脚本和预期值均不打入 app。</p>
+<ul>
+<li>编写测试选择器识别对象，例如圆类型且 Z 在顶面，按 X 排序。F02 通过位置区分两块，不依赖 STEP 实体编号、翻译名称或生成顺序。选取数目不符即失败。</li>
+<li>测试程序可以使用样件 ID 派发测试动作。禁止读 expected.json 生成实测值，禁止在生产代码中识别测试文件名。增设尺寸不同的程序化样件，检验防止固定值误过关。</li>
+<li>输出 UTF-8 JSON。schema 固定为整数 1，build 为非空构建标识，metrics 是「指标名 → 未舍入数字」扁平对象。值为有限数，单位直接对应基准。每次仅输出该阶段及以前必需的全量指标。不可用的项报错退出，不填零、不抄预期。</li>
+<li>下例仅展示格式，<strong>故意不完整，不能通过 M2</strong>。未附可冒充实际结果的完整报告。</li>
+</ul>
+<pre class="json"><code>{
+  "schema": 1,
+  "build": "local-debug-example",
+  "metrics": {
+    "F01.solids": 1,
+    "F01.span_x": 120.0
+  }
+}</code></pre>
+<p>在对应程序建成后，从根目录运行。M2、M3、M4、M6 分别累计 7、19、34、50 项。M5 沿用 M4，M7 沿用 M6。M0、M1 先使用 CTest 和交互清单。</p>
+<pre class="sh"><code>stage=M4
+mkdir -p work/local
+ctest --test-dir build/dev --output-on-failure
+./build/dev/rcv_probe --fixtures fixtures --through "$stage" --out "work/local/$stage.json" &amp;&amp;
+  python3 tools/check.py --report "work/local/$stage.json" --through "$stage"</code></pre>
+<p>比较器返回码 0 为所请求检查通过，1 为数值缺失、非有限或超出容差，2 为输入、哈希、结构或调用错误。额外未知键提示但不计入得分。自动化要同时检查程序退出码、较新的报告文件及比较器退出码，避免复用旧报告。</p>
+<h2>容差与独立复核</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align: right;">绝对容差</th>
+<th>边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数量</td>
+<td style="text-align: right;">0</td>
+<td>叶实例和共享定义分别计数</td>
+</tr>
+<tr>
+<td>合成 STEP 线性尺寸</td>
+<td style="text-align: right;">0.001 mm</td>
+<td>仅针对本包规则解析样件</td>
+</tr>
+<tr>
+<td>合成 STEP 角度</td>
+<td style="text-align: right;">0.01°</td>
+<td>小夹角，法向翻转结果不变</td>
+</tr>
+<tr>
+<td>IGES 外形</td>
+<td style="text-align: right;">0.01 mm</td>
+<td>面可能未缝合</td>
+</tr>
+<tr>
+<td>原始网格范围</td>
+<td style="text-align: right;">0.05 mm</td>
+<td>限当前测试样件</td>
+</tr>
+<tr>
+<td>F02 GLB 回读跨度</td>
+<td style="text-align: right;">0.1 mm</td>
+<td>直角盒，另查世界位置和方向</td>
+</tr>
+</tbody>
+</table></div>
+<p>这些阈值是回归测试条件，不能用于宣称所有客户文件的绝对精度。工程测量验收建议另选 3–5 份不同来源的文件，在原 CAD 系统确认选择对象、单位、基准、测量模式及公差。保存差异表，出现异常先排除模式、装配位置和显示舍入差异，不能直接放宽容差。</p>
+<p><strong>独立校验 GLB</strong>　导出与回读可能同时犯互逆错误。另用独立工具或小型解析器读取 node 的 matrix 或 TRS，累计父子变换后验证世界顶点。F02 在文件坐标的米制范围为 X=[0,0.160]、Y=[0,0.028]、Z=[−0.100,0]。两块中心为 (0.100,0.022,−0.025) 和 (0.100,0.022,−0.070)。不能只看未经节点变换的局部 POSITION。检查至少三处顶点、方向、颜色和三个可区分的叶实例。</p>
+<h2>测试分层</h2>
+<ol type="1">
+<li><strong>单元测试</strong>　变换顺序、复用 ID、毫米换算、向量和角度、工具模式、可见性快照、单位确认、旧 ID 拒绝。使用程序化长方体和圆柱，尺寸与 F01 不同。</li>
+<li><strong>文件集成</strong>　走生产路径导入 F01–F09，记录警告、叶数、尺寸与错误状态。负例额外覆盖空文件、截断、后缀伪装、单位未知、无访问权限及导出写入失败。</li>
+<li><strong>交互</strong>　用 QTest 检查按钮、菜单、快捷键、取消和树信号。真实视口用投影回点、已知颜色区域和人工操作结合；不要以不同 GPU 逐像素完全相同作为门槛。</li>
+<li><strong>稳定性</strong>　测试慢任务取消、快速连开、关闭窗口、跨屏和睡眠恢复，借助 Instruments 检查内存增长。异常样件只用可控的最小输入。</li>
+<li><strong>部署</strong>　安装到干净机器，确保没有开发环境的 PATH、Qt、OCCT 环境变量帮助加载。</li>
+</ol>
+<h2>性能测量</h2>
+<p>首轮固定同一台 Mac 的原生架构、Release 构建、供电状态、屏幕倍率和视口像素数。记录系统、芯片、内存、Qt/OCCT、三角形数、叶实例数、显示模式及文件大小。首次启动单列，再跑 5 次同一脚本取中位数。不要用清空系统缓存的办法伪造冷启动。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>样本</th>
+<th>记录方式</th>
+<th>初始优化目标，待首测校准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>F01</td>
+<td>从确认打开到可旋转、可选取</td>
+<td>热开中位数 ≤1 秒</td>
+</tr>
+<tr>
+<td>F09</td>
+<td>分记录磁盘读取、转换、XDE、三角化、AIS 提交、首次可选</td>
+<td>热开中位数 ≤5 秒，交互有进度反馈</td>
+</tr>
+<tr>
+<td>F09</td>
+<td>预热后连续旋转 30 秒，按帧耗时排序取第 ceil(0.95×N) 项</td>
+<td>P95 ≤33.3 ms，记录明显卡顿次数</td>
+</tr>
+<tr>
+<td>重复开关</td>
+<td>每轮关闭后等待空闲，记录进程 RSS、存活文档与显示对象数量</td>
+<td>20 轮无崩溃；预热后持续单调增长需定位</td>
+</tr>
+<tr>
+<td>真实整车</td>
+<td>一份已授权本地模型，另测门架、雷达、货叉等实例</td>
+<td>先取基线，再依使用方可接受等待时间定目标，禁止代填</td>
+</tr>
+</tbody>
+</table></div>
+<p>首帧和可选取时间分别记录。若超标，先定位耗时阶段。解析慢查文件与引用；剖分慢查定义复用和显示容差；显示慢查重复 AIS、边线与批量提交；交互慢查选择模式和刷新。禁止丢失原始几何或静默省略零件以提高分数。任何目标调整写入决策记录。</p>
+<h2>发布判定</h2>
+<ul>
+<li><strong>阻塞</strong>　源文件或已有输出被破坏、单位/位置/尺寸错误、重复实例串选、常规路径崩溃、错误报告成功、未经允许的外部传输、目标机无法启动。修复并回归前不得作为正式版本发布。</li>
+<li><strong>受限候选</strong>　缺真实整车、第二台机器或关键显示条件，或性能目标未达且未评审。列出影响和已验收范围，可供明确知情的内部试用。</li>
+<li><strong>可交付</strong>　所有范围内自动化和关键人工用例通过，无阻塞，性能偏差已有书面处理，发布渠道、依赖、回退和使用文档齐备。对外发布另需实际授权和正式分发检查。</li>
+</ul>
+</section><section id="release"><div class="filename">docs/08-release.md</div><h1>08　打包、发布与维护</h1>
+<h2>交付分级</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>交付物</th>
+<th>适用对象</th>
+<th>必须讲清</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>开发机 Debug app</td>
+<td>开发与排错</td>
+<td>可以依赖本机 SDK，不等于可复制安装包</td>
+</tr>
+<tr>
+<td>自包含 Release app</td>
+<td>内部验收</td>
+<td>本机外离线启动、实际架构、系统下限、依赖许可和已验证范围</td>
+</tr>
+<tr>
+<td>对外分发包</td>
+<td>外部获授权用户</td>
+<td>渠道所需的真实签名、公证、许可和分发审批，不把开发签名当正式签名</td>
+</tr>
+</tbody>
+</table></div>
+<p>开发阶段不必先购买签名证书。只在受控环境交付已说明限制的测试构建。没有发布授权时不主动上传、提交公证或公开下载地址。</p>
+<h2>构建和依赖闭包</h2>
+<ol type="1">
+<li>使用 04 章已验证的 SDK 前缀，单独配置 build/release，CMAKE_BUILD_TYPE=Release，保持测试开启。完整运行 CTest、rcv_probe 与比较器。记录编译器及所有第三方依赖版本。</li>
+<li>将生成的 EasyViewer.app 复制到新的、按版本区分的暂存目录。使用同一 Qt 安装的 macdeployqt 处理副本；记录所用参数和日志。在包内核对 QtCore、QtGui、QtWidgets、平台 Cocoa 插件与实际使用的图像插件。</li>
+<li>递归检查主程序、framework、dylib、插件所有 Mach-O 依赖。macdeployqt 的成功退出不能证明 OCCT、TBB、FreeType 等非 Qt 库已齐全。只收集实际需要且可再分发的库，使用 CMake 安装规则、BundleUtilities 或明确的依赖收集脚本。</li>
+<li>统一处理 install name 和 RPATH。常用运行时根为 @executable_path/../Frameworks，库间依赖按 @rpath 或 @loader_path 配置。不得引用开发用户目录、Homebrew Cellar 或开发 SDK。系统库除外，不能把系统 framework 直接拷入 app。</li>
+<li>资源放到 Contents/Resources。按所选 OCCT 版本检查数据交换配置、消息文件、着色器、字体等是否实际需要，使用 bundle 内相对定位。不要依赖开发者终端中曾 source 的脚本。检查 Info.plist 的版本、最低系统、图标、bundle ID 及支持的查看器文件类型。不抢占原 CAD 默认打开方式。</li>
+<li>打包时先完成所有二进制修补和资源复制，再按所选渠道由内至外签名。签后不再改文件。验证签名、架构和实际系统启动。对外 Developer ID 渠道按 Apple 当前文档执行固化运行时、所需签名、公证和票据处理；测试构建应明确渠道限制。</li>
+</ol>
+<p>以下为人工排查示例，不能代替递归检查。路径假设按 04 章约定。未签名的开发版校验失败须如实记录。</p>
+<pre class="sh"><code>app="build/release/EasyViewer.app"
+exe="$app/Contents/MacOS/EasyViewer"
+file "$exe"
+otool -L "$exe"
+otool -l "$exe" | grep -A 3 LC_RPATH
+find "$app/Contents" -type f -exec file {} + | grep 'Mach-O'
+codesign --verify --deep --strict --verbose=2 "$app"</code></pre>
+<p>这些命令针对指定 bundle。检查打包副本时把 app 改为实际暂存目录。签名校验通过不代表已公证或 Gatekeeper 一定通过。正式包在目标设备按实际分发方式测试，不能依靠关闭系统保护通过。</p>
+<h2>软件授权与客户数据</h2>
+<ul>
+<li>在 docs 或 release/ 中维护依赖清单，至少包含组件、版本、来源、许可证文件、使用模块、链接方式、修改、随包文件和责任人。Qt 的开源模块条件并不完全一致，检查实际使用模块和 Qt 插件。OCCT 查看所用版本的 LGPL 文件和例外条款。动态链接只是一项技术选择。</li>
+<li>发行前结合实际渠道审阅通知、许可证文本、库替换和对应源代码等要求。处于不确定状态时不承诺闭源发行完全免费。不得直接使用其他产品的图标、商标或源代码而忽略其许可。</li>
+<li>运行时不接入云端模型转换和遥测。最近文件可关闭、可清空。错误报告默认省略完整文件路径与模型名称，不附几何。不要把客户文件、证书、密码、签名凭据放到代码库或样件包。</li>
+<li>验收 GLB 与截图前提示它们也可能包含客户结构、隐藏件和零件名。只有经过授权的文件才可外发。崩溃分析所需的真实模型留在受控本地环境。</li>
+</ul>
+<h2>M7 最终目录清单</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>EasyViewer.app</td>
+<td>原生 bundle，标明版本、架构和实测系统</td>
+</tr>
+<tr>
+<td>README_使用说明.md</td>
+<td>安装、格式、快捷键、测量含义、剖切、完整导出与排错</td>
+</tr>
+<tr>
+<td>CHANGELOG.md</td>
+<td>本次变更、已知问题、支持边界和回退方式</td>
+</tr>
+<tr>
+<td>THIRD_PARTY_NOTICES 与许可证目录</td>
+<td>实际依赖清单、对应版本与必要材料</td>
+</tr>
+<tr>
+<td>验收摘要</td>
+<td>脱敏的用例结果、版本、硬件、性能与未测项</td>
+</tr>
+<tr>
+<td>SHA256SUMS</td>
+<td>对最终分发文件计算哈希，便于核对传输完整性</td>
+</tr>
+</tbody>
+</table></div>
+<p>发布前保留上一可用版本的安装包和设置兼容记录。更新若失败，恢复上一版 app；不要删除客户模型。首次发布无历史版本时回退为卸载测试程序，设置目录单独保留或经用户确认清理。</p>
+</section><section id="links"><div class="filename">docs/09-sources.md</div><h1>09　开发资料与核对入口</h1>
+<p>查阅日期为 2026-12-22。以下均为外部链接，只供开发者核对版本、API 与分发要求。离线使用手册、测试包及最终应用都不依赖实时访问这些页面。OCCT 官方站点可能重定向到新文档域名。在线文档随版本变化，接口以本地安装的头文件、CMake 导出和实际验证为准。</p>
+<h2>构建与视图</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>一手资料</th>
+<th>需要查什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://doc.qt.io/qt-6/macos.html" target="_blank" rel="noopener noreferrer">Qt for macOS</a></td>
+<td>Qt 支持的 Xcode、SDK、架构与 deployment target</td>
+</tr>
+<tr>
+<td><a href="https://formulae.brew.sh/formula/qtbase" target="_blank" rel="noopener noreferrer">Homebrew · qtbase</a> 和 <a href="https://formulae.brew.sh/formula/opencascade" target="_blank" rel="noopener noreferrer">opencascade</a></td>
+<td>可用的预编译平台、版本及依赖。页面不保证本机可用</td>
+</tr>
+<tr>
+<td><a href="https://doc.qt.io/qt-6/highdpi.html" target="_blank" rel="noopener noreferrer">Qt High DPI</a></td>
+<td>逻辑尺寸、屏幕倍率与低层图形像素</td>
+</tr>
+<tr>
+<td><a href="https://doc.qt.io/qt-6/qwidget.html" target="_blank" rel="noopener noreferrer">QWidget</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_cocoa___window.html" target="_blank" rel="noopener noreferrer">Cocoa_Window</a></td>
+<td>原生视图和包装 NSView 的构造方式</td>
+</tr>
+<tr>
+<td><a href="https://doc.qt.io/qt-6/qopenglwidget.html" target="_blank" rel="noopener noreferrer">QOpenGLWidget</a></td>
+<td>备用上下文路线、默认 FBO 与生命周期</td>
+</tr>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/overview/html/occt_user_guides__visualization.html" target="_blank" rel="noopener noreferrer">OCCT Visualization</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_graphic3d___clip_plane.html" target="_blank" rel="noopener noreferrer">Graphic3d_ClipPlane</a></td>
+<td>显示、选择、裁剪和封盖</td>
+</tr>
+</tbody>
+</table></div>
+<h2>文件、装配与测量</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>一手资料</th>
+<th>需要查什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/overview/html/occt_user_guides__step.html" target="_blank" rel="noopener noreferrer">STEP Translator</a> · <a href="https://dev.opencascade.org/doc/overview/html/occt_user_guides__xde.html" target="_blank" rel="noopener noreferrer">XDE Guide</a></td>
+<td>几何转换、单位、装配和元数据</td>
+</tr>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/refman/html/class_s_t_e_p_c_a_f_control___reader.html" target="_blank" rel="noopener noreferrer">STEPCAFControl_Reader</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_x_c_a_f_doc___shape_tool.html" target="_blank" rel="noopener noreferrer">XCAFDoc_ShapeTool</a></td>
+<td>根、引用、组件位置、外部文件。特别核对带位置的 GetShape 返回值</td>
+</tr>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/refman/html/class_b_rep_adaptor___curve.html" target="_blank" rel="noopener noreferrer">BRepAdaptor_Curve</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_b_rep_adaptor___surface.html" target="_blank" rel="noopener noreferrer">BRepAdaptor_Surface</a></td>
+<td>解析曲线与曲面类型</td>
+</tr>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/refman/html/class_b_rep_extrema___dist_shape_shape.html" target="_blank" rel="noopener noreferrer">BRepExtrema_DistShapeShape</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_b_rep_bnd_lib.html" target="_blank" rel="noopener noreferrer">BRepBndLib</a></td>
+<td>最小距离、见证点、包围盒和容差参数</td>
+</tr>
+<tr>
+<td><a href="https://dev.opencascade.org/doc/refman/html/class_r_w_gltf___caf_reader.html" target="_blank" rel="noopener noreferrer">RWGltf_CafReader</a> · <a href="https://dev.opencascade.org/doc/refman/html/class_r_w_gltf___caf_writer.html" target="_blank" rel="noopener noreferrer">RWGltf_CafWriter</a></td>
+<td>GLB 读写、坐标转换、预三角化</td>
+</tr>
+<tr>
+<td><a href="https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html" target="_blank" rel="noopener noreferrer">Khronos glTF 2.0</a></td>
+<td>3.4 坐标系与单位，节点、缓冲和 GLB 结构</td>
+</tr>
+</tbody>
+</table></div>
+<h2>发布与参考</h2>
+<ul>
+<li><a href="https://doc.qt.io/qt-6/macos-deployment.html" target="_blank" rel="noopener noreferrer">Qt for macOS Deployment</a> 与 <a href="https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution" target="_blank" rel="noopener noreferrer">Apple 公证文档</a> 用于制定打包和分发流程。</li>
+<li><a href="https://doc.qt.io/qt-6/licensing.html" target="_blank" rel="noopener noreferrer">Qt Licensing</a> 与 <a href="https://github.com/Open-Cascade-SAS/OCCT" target="_blank" rel="noopener noreferrer">OCCT 官方源仓库</a> 用于查阅对应版本的许可证和例外文本。</li>
+<li><a href="https://github.com/fougue/mayo" target="_blank" rel="noopener noreferrer">Mayo 源仓库</a> 仅作为交互、功能覆盖和性能对照。方案 B 保留自主工程结构，本包没有引入其源码。</li>
+</ul>
+</section><section id="samples"><div class="filename">fixtures/README.md</div><h1>合成样件目录</h1>
+<p>九份输入均为本交接包专用的合成几何或测试数据，不涉及客户文件。可直接用于文件打开与几何回归。尺寸默认 mm，点按世界 X、Y、Z 顺序。样件 ID、文件名、SHA-256 和数值阈值见 <a href="qa/expected.json">数值基准</a>。不要覆盖原始样件。</p>
+<h2>F01　<a href="fixtures/F01_mount.step">双孔安装板</a></h2>
+<p>长方体 [0,120] × [0,60] × [0,8]。两个贯穿圆孔的轴沿 +Z，半径 3.25。上侧圆心 A=(20,30,8)，B=(100,30,8)，下侧 z=0。实体 1 个。参考体积为 (120×60−2π×3.25²)×8，约 57069.07084 mm³。体积用于确认样件，V1 不要求体积 UI。</p>
+<p>建议操作依次为俯视、点左孔、点右孔、交换、切最小距离。可检出圆心距和边距混用、直径误当半径、视图缩放影响数值等问题。</p>
+<h2>F02　<a href="fixtures/F02_platform.stp">旋转平台与重复实例</a></h2>
+<p>底板 160 × 100 × 6，从原点向正方向延伸。其上方有名为 Carrier 的子装配。局部 30 × 20 × 12 的同一定义被引用两次，第二个引用在子装配中沿 X 移 45。子装配绕 Z 转 +90° 并平移至 (110,10,16)。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>叶实例</th>
+<th>世界最小点</th>
+<th>世界最大点</th>
+<th>中心</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>底板</td>
+<td>(0,0,0)</td>
+<td>(160,100,6)</td>
+<td>(80,50,3)</td>
+</tr>
+<tr>
+<td>块 A，低 Y</td>
+<td>(90,10,16)</td>
+<td>(110,40,28)</td>
+<td>(100,25,22)</td>
+</tr>
+<tr>
+<td>块 B，高 Y</td>
+<td>(90,55,16)</td>
+<td>(110,85,28)</td>
+<td>(100,70,22)</td>
+</tr>
+</tbody>
+</table></div>
+<p>底板橙色，两块蓝绿色。实例名可能按读取器的优先级显示为同名，测试按位置识别。全装配有 3 个叶实例、2 个叶几何定义，2 个块相距 15，块与底板相距 10。底板到块的高差不能用沿视线的屏幕距离估计。</p>
+<h2>F03　<a href="fixtures/F03_inch.step">英制基准块</a></h2>
+<p>文件内标明 INCH。尺寸 2 × 1 × 0.5 英寸。读入后应为 50.8 × 25.4 × 12.7 mm。厚度不为 0.5 mm，也不应二次转换。</p>
+<h2>F04　<a href="fixtures/F04_wedge.step">45° 斜楔</a></h2>
+<p>X 为 0–40，Y 为 0–30，底面 Z=0，斜面 Z=X+10。两端高度 10 和 50。斜面与底面小夹角 45°，它们不是平行面。</p>
+<h2>F05–F08　交换与失败路径</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>内容</th>
+<th>必看行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="fixtures/F05_mount.igs">F05_mount.igs</a></td>
+<td>同 F01，IGES 曲面</td>
+<td>读回可能是离散面集合，不强求封闭实体</td>
+</tr>
+<tr>
+<td><a href="fixtures/F06_mount.stl">F06_mount.stl</a></td>
+<td>同 F01 的二进制 STL</td>
+<td>指定 mm 后外形约 120 × 60 × 8，禁用解析孔径</td>
+</tr>
+<tr>
+<td><a href="fixtures/F07_box.glb">F07_box.glb</a></td>
+<td>8 个顶点、12 个三角形的实心外观盒，无孔</td>
+<td>文件米制范围 (0,0,−0.060) 至 (0.120,0.008,0)，内部按约定变换到正向 XYZ</td>
+</tr>
+<tr>
+<td><a href="fixtures/F08_invalid.stp">F08_invalid.stp</a></td>
+<td>故意截断的 STEP 头</td>
+<td>预期报错。用于检查失败保留原文档，不能作为损坏交接包处理</td>
+</tr>
+</tbody>
+</table></div>
+<h2>F09　<a href="fixtures/F09_array.step">20 × 20 实例阵列</a></h2>
+<p>同一 F01 安装板，位置为 (130i,70j,0)，i 和 j 均为 0–19。400 个叶实例，几何跨度 2590 × 1390 × 8。最后一块起点 (2470,1330,0)。用于复用、显隐、树和性能基准；几何高度重复，不能用它代替复杂整车。</p>
+<h2>准备阶段做过的检查</h2>
+<ul>
+<li>STEP / IGES / STL 用 CadQuery 2.7.0 与 OCP 7.8.1.1 环境生成并回读。已核对外形范围、F01 圆心与半径、F02 实体位置与间隙、F03 归一尺寸、F04 斜面法向、F09 实体计数及 F08 拒绝路径。</li>
+<li>GLB 按二进制 glTF 2.0 自行构造，逐项核对头部长度、JSON 和二进制缓冲、索引及坐标范围。仍需在目标应用走一次完整读取和显示。</li>
+<li>这些检查用于确认输入文件与预设尺寸相符。尚未在目标 Mac、目标 OCCT 版本、XDE 交互树或本地生成的应用中测试。无需在目标机器安装 CadQuery 或 OCP。</li>
+</ul>
+</section><section id="checklist"><div class="filename">qa/acceptance.csv</div><h1>验收清单 · 44 项</h1><p>执行状态填入 <a href="qa/acceptance.csv">CSV 表格副本</a>。本页只列操作和合格条件。</p><div class="table"><table><thead><tr><th>ID</th><th>输入</th><th>操作</th><th>合格条件</th></tr></thead><tbody><tr><td>QA01</td><td>本机</td><td>运行预检与输入检查，记录工具和架构</td><td>九份输入哈希通过，SDK 和库切片匹配，无全局变更</td></tr><tr><td>QA02</td><td>工程</td><td>独立构建目录配置、构建、CTest</td><td>可生成 app，真实几何测试通过</td></tr><tr><td>QA03</td><td>长方体</td><td>启动后最小化恢复，连续调整窗口十次</td><td>无黑屏残影，模型比例正确，三轴可见</td></tr><tr><td>QA04</td><td>长方体</td><td>鼠标和触控板分别旋转、缩放、平移，切换七视图</td><td>方向符合 02，适应不裁掉模型，缩放无双触发</td></tr><tr><td>QA05</td><td>长方体</td><td>不同缩放屏幕或外接屏切换，中心及四象限投影回点</td><td>拾取正确，目标回差不超过 2 逻辑像素，缺条件注明</td></tr><tr><td>QA06</td><td>长方体</td><td>连续创建及关闭窗口 20 次，包含一次加载中关窗（M2 补测）</td><td>无崩溃、重复绘制或失效回调</td></tr><tr><td>QA07</td><td>F01</td><td>运行 M2 报告</td><td>1 实体，跨度 120×60×8 mm</td></tr><tr><td>QA08</td><td>F03</td><td>导入英制块并查看跨度</td><td>50.8×25.4×12.7 mm，无二次换算</td></tr><tr><td>QA09</td><td>F01 / F08</td><td>成功打开 F01 后打开截断文件及空文件</td><td>提示失败，F01 保持可旋转、相机和选择可用</td></tr><tr><td>QA10</td><td>F01</td><td>复制到含中文和空格路径并改为大写 STEP，菜单与拖放各试一次</td><td>两种方式可正常打开且源文件哈希不变</td></tr><tr><td>QA11</td><td>F09 / F03</td><td>加慢加载测试钩子，取消或立即打开 F03，再等待旧任务完成</td><td>取消不切换，最后一次打开结果为 F03，无旧任务回写</td></tr><tr><td>QA12</td><td>未知后缀</td><td>选择不支持的扩展名及内容伪装成 STEP 的文件</td><td>不崩溃，提示明确，不启动在线转换</td></tr><tr><td>QA13</td><td>F02</td><td>遍历树记录叶定义、实例路径和世界范围</td><td>3 个叶实例、2 个叶定义，两块坐标符合样件说明</td></tr><tr><td>QA14</td><td>F02</td><td>在树和视图分别选择两个块，再搜索并清空</td><td>只选中目标实例，颜色可区分，路径正确，搜索不改变可见性</td></tr><tr><td>QA15</td><td>F02</td><td>先隐藏底板，再隔离一个块并恢复隔离，最后显示全部</td><td>恢复后底板仍隐藏，显示全部后 3 件可见，父节点三态正确</td></tr><tr><td>QA16</td><td>F02</td><td>只将高 Y 块透明，再聚焦并恢复</td><td>低 Y 块外观不变，相机聚焦目标，原色恢复</td></tr><tr><td>QA17</td><td>F09</td><td>遍历阵列并核对几何范围</td><td>400 个叶实例，跨度 2590×1390×8 mm</td></tr><tr><td>QA18</td><td>F01</td><td>选择相对角点，再选底部长边</td><td>对角线 √18064 mm，长边 120 mm，结果与相机无关</td></tr><tr><td>QA19</td><td>F01</td><td>选左上圆边、右圆柱面和两个孔上圆边</td><td>半径 3.25，直径 6.50，中心距 80，Δ 为 (80,0,0) mm</td></tr><tr><td>QA20</td><td>F01</td><td>从左上孔口选到右下孔口，再交换</td><td>空间距离 √6464 mm，ΔZ 从 −8 到 +8 mm</td></tr><tr><td>QA21</td><td>F01 / F02</td><td>顶角点到底面，块底面到底板顶面</td><td>分别为 8、10 mm，提示基于无限平面</td></tr><tr><td>QA22</td><td>F04</td><td>测斜面与底面夹角，再改用平行面间距</td><td>夹角 45°，非平行输入明确拒绝</td></tr><tr><td>QA23</td><td>F01 / F02</td><td>测两个上圆边最小距离，再测两块实体最小距离</td><td>分别 73.5、15 mm，最小距离不显示为孔距</td></tr><tr><td>QA24</td><td>生成几何</td><td>构造相切、包含、反向法向、退化边、非圆曲线和无效输入</td><td>零距离语义正确，失败无假数值，无法验证的类型拒绝</td></tr><tr><td>QA25</td><td>F01</td><td>调整粗细离散、显示小数、相机，取消选到一半的测量</td><td>直径和孔距原值不变，取消后不沿用上一次选择</td></tr><tr><td>QA26</td><td>F02 / F03</td><td>复制测量结果，切换文件后模拟过期引用</td><td>剪贴板有数值、单位和模式，新文件拒绝旧引用</td></tr><tr><td>QA27</td><td>F01</td><td>固定两项后旋转，删除一项，再清空</td><td>标注贴合、文字可读、无拾取冲突，列表和场景同步</td></tr><tr><td>QA28</td><td>F02</td><td>设 XY 截面 Z=12，翻转并关闭，再测两块间隙</td><td>保留侧符合定义，无幽灵点选，关闭后仍为 15 mm</td></tr><tr><td>QA29</td><td>F01</td><td>固定孔距后输出 PNG，并在预览中查看</td><td>视口物理分辨率，含所见标注，无菜单、遮挡、空白或黑屏</td></tr><tr><td>QA30</td><td>F02</td><td>截图取消、拒绝覆盖、不可写目录、已有目标</td><td>明确报错或取消，无覆盖原文件和残留临时输出</td></tr><tr><td>QA31</td><td>F05</td><td>打开曲面 IGES，测量外形</td><td>范围约 120×60×8 mm，没有伪造实体完整性</td></tr><tr><td>QA32</td><td>F06</td><td>二进制样件选择 mm，另测 ASCII STL 和无单位取消</td><td>正确跨度，网格近似标识，不能用解析孔径，取消保留当前模型</td></tr><tr><td>QA33</td><td>F07</td><td>导入盒并检查三轴、范围，再打开外链或缺必需扩展的 GLB</td><td>范围正确；外链及不支持的必需扩展明确拒绝，未发起网络访问</td></tr><tr><td>QA34</td><td>F02</td><td>隐藏一个块、剖切后导出完整 GLB，独立解析世界顶点和节点</td><td>3 个叶实例，米制范围正确且基础色可区分，无临时标注</td></tr><tr><td>QA35</td><td>F02</td><td>回读上项 GLB；试写不可写目标与覆盖输入文件</td><td>跨度 160×100×28 mm；失败不损坏文件</td></tr><tr><td>QA36</td><td>F09</td><td>按 07 章统计首帧、可操作、RSS 和 30 秒旋转帧耗时</td><td>完整记录中位数、P95、硬件与构建，未达目标有处理结论</td></tr><tr><td>QA37</td><td>本地整车</td><td>重复真机导入、隔离、剖切和三处关键尺寸核对</td><td>完成经授权的本地记录，未提供则标明未测</td></tr><tr><td>QA38</td><td>F01 / F02 / F09</td><td>交替打开关闭 20 轮，包含取消、导出和一次睡眠唤醒</td><td>无崩溃及旧回调，记录预热后内存曲线并解释增长</td></tr><tr><td>QA39</td><td>本地文件</td><td>断网跑主流程，检查外部引用、日志、临时文件和最近记录</td><td>无上传、越界读取或共享日志泄露，受限文件不标完整</td></tr><tr><td>QA40</td><td>F01 / F02</td><td>用 Finder 打开方式选择 app，测试冷启动和已运行时打开</td><td>文件事件进入同一路径，无重复打开，不强抢系统默认关联</td></tr><tr><td>QA41</td><td>打包副本</td><td>递归检查依赖、平台插件、资源、架构与签名状态</td><td>无开发绝对路径，无缺库，依赖与发布渠道记录齐全</td></tr><tr><td>QA42</td><td>第二台 Mac</td><td>在没有开发工具的同架构 Mac 上从 Finder 断网启动并跑 M2–M6 冒烟</td><td>STEP、测量、PNG、GLB 均能使用，系统与构建号已记录</td></tr><tr><td>QA43</td><td>完整回归</td><td>运行 Release CTest 和 M7 数值比较器，复查失败及未测清单</td><td>全部适用自动化通过，未测和异常不计为通过</td></tr><tr><td>QA44</td><td>交付物</td><td>核对版本、说明、依赖许可、已知限制、实机证据及回退方式</td><td>有明确发布结论，不把试用候选标为正式发布</td></tr></tbody></table></div></section><section id="status"><div class="filename">work/STATUS.md</div><h1>开发状态与续做记录</h1>
+<p><strong>交接基线</strong>　2026-12-22。已提供文档、合成样件、预检和验收比较器。应用尚未创建，所有 macOS 构建、界面操作、实机性能和分发均未测。首项 T01。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>任务</th>
+<th>当前状态</th>
+<th>通过证据或阻塞</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M0 环境</td>
+<td>T01–T02</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M1 视图</td>
+<td>T03–T05</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M2 导入</td>
+<td>T06–T08</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M3 装配</td>
+<td>T09–T11</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M4 测量</td>
+<td>T12–T15</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M5 评审</td>
+<td>T16–T18</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M6 交换</td>
+<td>T19–T21</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+<tr>
+<td>M7 验收</td>
+<td>T22–T25</td>
+<td>未开始</td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<h2>决策记录</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>决策</th>
+<th>状态</th>
+<th>重审条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>D01</td>
+<td>从零搭建 C++、Qt6、OCCT 应用，首版只做 macOS，排除 X_T</td>
+<td>用户确认</td>
+<td>用户改变方向</td>
+</tr>
+<tr>
+<td>D02</td>
+<td>C++20、Widgets、CMake，单文档，默认 mm，中文界面</td>
+<td>建议基线</td>
+<td>真机验证或使用反馈</td>
+</tr>
+<tr>
+<td>D03</td>
+<td>优先 STEP，M5 内测，M6 补充交换格式</td>
+<td>建议基线</td>
+<td>用户调整范围</td>
+</tr>
+<tr>
+<td>D04</td>
+<td>先试原生 NSView 宿主，必要时切换 FBO 桥</td>
+<td>待实测</td>
+<td>T03–T05 结果</td>
+</tr>
+</tbody>
+</table></div>
+<h2>每轮追加一条</h2>
+<p>复制下列字段。实际日志、内部截图、客户模型放在被忽略的 work/local/ 或 local-data/。</p>
+<ul>
+<li>日期、阶段、任务、状态（进行中 / 已通过 / 未测 / 受阻）</li>
+<li>系统、架构、SDK、Qt、OCCT、构建类型、版本标识</li>
+<li>修改点、关键决定与原因、影响的接口</li>
+<li>运行命令、结果、验收 ID、证据相对路径</li>
+<li>未通过或未测项、最小复现步骤</li>
+<li>下一任务与第一条命令</li>
+</ul>
+</section></article></main><script>
+const sections=Array.from(document.querySelectorAll('section')),links=Array.from(document.querySelectorAll('nav a'));
+function track(){let n=0;sections.forEach((s,i)=>{if(s.getBoundingClientRect().top<120)n=i});links.forEach((a,i)=>a.classList.toggle('active',i===n))}
+document.addEventListener('scroll',track,{passive:true});track();
+for(const pre of document.querySelectorAll('pre')){
+ const code=pre.querySelector('code');if(!code)continue;
+ const btn=document.createElement('button');btn.textContent='复制';
+ btn.onclick=async()=>{try{await navigator.clipboard.writeText(code.innerText);btn.textContent='已复制'}catch{const r=document.createRange();r.selectNodeContents(code);const s=window.getSelection();s.removeAllRanges();s.addRange(r);btn.textContent='已选中，请按 ⌘C'}setTimeout(()=>btn.textContent='复制',2400)};
+ pre.append(btn)
+}
+</script></body></html>

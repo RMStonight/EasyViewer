@@ -1,0 +1,651 @@
+#include "app/MainWindow.h"
+#include "cad/Demo.h"
+#include "app/AssemblyPanel.h"
+#include "app/ClipPanel.h"
+#include "app/MeasurePanel.h"
+#include "cad/Construction.h"
+#include "app/OrientationTools.h"
+#include "app/PngExport.h"
+#include <QDockWidget>
+#include <QScopedValueRollback>
+#include "app/ModelWindows.h"
+#include "app/MeasureTools.h"
+#include "cad/GlbExport.h"
+#include "cad/XtImport.h"
+#include "view/Viewport.h"
+#include <TopExp_Explorer.hxx>
+#include <QApplication>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QTimer>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QDragEnterEvent>
+#include <QCloseEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QScreen>
+#include <QStatusBar>
+#include <QToolBar>
+#include <array>
+
+namespace rcv {
+namespace {
+constexpr std::array xtUnitFactors{XtDefaultMmPerUnit, 1., 25.4};
+int xtUnitIndex(const QString& sourceUnit) {
+    return sourceUnit == "mm" ? 1 : sourceUnit == "inch" ? 2 : 0;
+}
+QString mm(double n) { return QString::number(std::abs(n) < .005 ? 0. : n, 'f', 2); }
+QStringList droppedFiles(const QMimeData* mime) {
+    QStringList paths;
+    for (const auto& url : mime->urls()) {
+        if (!url.isLocalFile() || !url.host().isEmpty()) return {};
+        const auto file = url.toLocalFile();
+        if (file.isEmpty() || file.startsWith("//")) return {};
+        paths << file;
+    }
+    return paths;
+}
+}
+MainWindow::MainWindow(OpenQueue::Loader loader, MemoryReader memory)
+    : MainWindow(std::make_shared<ModelWindows>(std::move(loader),std::move(memory))) {}
+
+MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
+    : windows_(std::move(windows)), viewport_(new Viewport(this)) {
+    setAcceptDrops(true);
+    // The OCCT surface has its own native NSView. Explicitly register it as
+    // a drop site as well as the surrounding Qt window.
+    viewport_->setAcceptDrops(true);
+    viewport_->installEventFilter(this);
+    setWindowTitle(tr("方向测试块 — EasyViewer"));
+    setCentralWidget(viewport_);
+    resize(QSize(1200,800).boundedTo(screen()->availableSize() * .90));
+    auto* file = menuBar()->addMenu(tr("文件"));
+    auto* open = file->addAction(tr("打开…"), QKeySequence::Open, this, [this]{
+        const auto paths = QFileDialog::getOpenFileNames(this, tr("打开本地模型（可多选）"), {},
+            tr("三维模型 (*.step *.stp *.x_t *.iges *.igs *.stl *.glb *.STEP *.STP *.X_T *.IGES *.IGS *.STL *.GLB);;"
+               "STEP 模型 (*.step *.stp *.STEP *.STP);;Parasolid 文本 (*.x_t *.X_T);;所有文件 (*)"));
+        if (!paths.isEmpty()) openFiles(paths);
+    });
+    open->setObjectName("openModels");
+    open->setToolTip(tr("打开一个或多个本地模型，也可直接拖入窗口。每个模型在独立窗口中显示。"));
+    reload_ = file->addAction(tr("重新载入当前模型"), QKeySequence::Refresh, this,
+                              [this]{ replaceFile(sourcePath_); });
+    reload_->setObjectName("reloadModel");
+    changeXtUnit_ = file->addAction(tr("更改 X_T 源单位…"), this, &MainWindow::changeXtUnit);
+    changeXtUnit_->setObjectName("changeXtUnit");
+    changeXtUnit_->setToolTip(tr("X_T 默认按米读入。若尺寸不符，可更改源单位并重新载入当前模型。"));
+    screenshot_ = file->addAction(tr("截图…"),Qt::CTRL | Qt::SHIFT | Qt::Key_P,
+        this,[this]{ exportView(); });
+    screenshot_->setObjectName("exportPng");
+    screenshot_->setToolTip(tr("将当前视口保存为 PNG，包含剖切和可见测量标注"));
+    glb_ = file->addAction(tr("导出 GLB（完整模型，含隐藏零件）…"),
+                           Qt::CTRL | Qt::SHIFT | Qt::Key_E,this,&MainWindow::exportModel);
+    glb_->setObjectName("exportGlb");
+    glb_->setIconText(tr("导出 GLB…"));
+    file->addAction(tr("关闭窗口"), QKeySequence::Close, this, &QWidget::close);
+    auto* view = menuBar()->addMenu(tr("视图"));
+    auto* bar = addToolBar(tr("模型"));
+    bar->setMovable(false);
+    // Qt uses the toolbar's icon size when painting its direct tool buttons.
+    bar->setIconSize(modelToolIconSize);
+    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    bar->addAction(open);
+    auto* afterMeasure = bar->addSeparator();
+    auto* fit = view->addAction(tr("适应窗口"), Qt::Key_F, viewport_, &Viewport::fit);
+    bar->addAction(fit);
+    auto* zoomIn = view->addAction(tr("放大"), viewport_, [this]{ viewport_->zoom(1.25); });
+    zoomIn->setShortcuts({QKeySequence::ZoomIn, QKeySequence(Qt::CTRL | Qt::Key_Equal)});
+    view->addAction(tr("缩小"), QKeySequence::ZoomOut, viewport_, [this]{ viewport_->zoom(.8); });
+    auto* directions = view->addMenu(tr("标准视图"));
+    bar->addSeparator();
+    bar->addWidget(new OrientationTools(directions, viewport_, bar));
+    bar->addSeparator();
+    auto* edges = view->addAction(tr("显示边线"));
+    edges->setCheckable(true);
+    edges->setChecked(true);
+    connect(edges, &QAction::toggled, viewport_, &Viewport::setEdges);
+    bar->addAction(edges);
+    auto* scrolling = view->addAction(tr("双指滚动用于缩放"));
+    scrolling->setCheckable(true);
+    connect(scrolling, &QAction::toggled, viewport_, &Viewport::setScrollZoom);
+    view->addAction(tr("取消或清除选择"), Qt::Key_Escape, this, [this]{
+        if (loading()) cancelLoad();
+        else if (measure_->active()) {
+            if (!measure_->escape()) measureDock_->hide();
+        } else viewport_->clearSelection();
+    });
+    assemblyDock_ = new QDockWidget(tr("模型结构"), this);
+    assemblyDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    assemblyDock_->setFeatures(QDockWidget::DockWidgetClosable);
+    assembly_ = new AssemblyPanel;
+    assemblyDock_->setWidget(assembly_);
+    addDockWidget(Qt::LeftDockWidgetArea,assemblyDock_);
+    assemblyDock_->hide();
+    view->addAction(assemblyDock_->toggleViewAction());
+    auto* parts = menuBar()->addMenu(tr("零件"));
+    parts->addAction(tr("定位选中"), Qt::SHIFT | Qt::Key_F, assembly_, &AssemblyPanel::focusSelected);
+    parts->addAction(tr("隐藏选中"), Qt::Key_H, assembly_, &AssemblyPanel::hideSelected);
+    auto* isolate = parts->addAction(tr("隔离"), Qt::Key_I, assembly_, &AssemblyPanel::isolate);
+    parts->addAction(tr("恢复隔离"), Qt::SHIFT | Qt::Key_I, assembly_, &AssemblyPanel::restoreIsolation);
+    parts->addAction(tr("显示全部"), assembly_, &AssemblyPanel::showAll);
+    parts->addAction(tr("切换临时透明"), assembly_, &AssemblyPanel::toggleTransparent);
+    bar->addSeparator();
+    bar->addAction(isolate);
+    connect(assembly_, &AssemblyPanel::selectionRequested, this, [this](const QSet<int>& nodes, bool userPick){
+        if (measure_->active() && measure_->mode() != MeasureMode::Bounds) {
+            if (userPick && nodes.size() == 1 && measure_->mode() == MeasureMode::Minimum &&
+                viewport_->pickType() == TopAbs_SOLID) {
+                auto doc = viewport_->document();
+                int i = *nodes.begin();
+                measure_->acceptPick({doc->generation,i,doc->nodes.at(i).shape});
+            }
+            return;
+        }
+        // Keep a selected parent row when highlighting its visible leaves.
+        QScopedValueRollback guard(fromTree_, true);
+        viewport_->selectNodes(nodes);
+    });
+    connect(assembly_, &AssemblyPanel::focusRequested, viewport_, &Viewport::focusNodes);
+    connect(assembly_, &AssemblyPanel::displayChanged, this, [this]{
+        viewport_->applyDisplay(assembly_->hidden(),assembly_->transparent());
+        measure_->onHidden(assembly_->hidden());
+    });
+    connect(assembly_, &AssemblyPanel::hint, this, [this](const QString& text){
+        statusBar()->showMessage(text,4000);
+    });
+    connect(viewport_, &Viewport::selectionChanged, this, [this]{
+        const auto nodes = viewport_->selectedNodes();
+        if (!fromTree_) assembly_->selectFromView(nodes);
+        if (!changingPickType_ && (!measure_->active() || measure_->mode() == MeasureMode::Bounds))
+            measure_->setSelection(nodes);
+    });
+    measureDock_ = new QDockWidget(tr("测量"), this);
+    measureDock_->setObjectName("measureDock");
+    setCorner(Qt::TopLeftCorner, Qt::TopDockWidgetArea);
+    setCorner(Qt::TopRightCorner, Qt::TopDockWidgetArea);
+    measureDock_->setAllowedAreas(Qt::TopDockWidgetArea);
+    auto* title = new QWidget(measureDock_);
+    title->setFixedHeight(0);
+    measureDock_->setTitleBarWidget(title);
+    measureDock_->setFeatures(QDockWidget::DockWidgetClosable);
+    measure_ = new MeasurePanel;
+    measureDock_->setWidget(measure_);
+    addDockWidget(Qt::TopDockWidgetArea,measureDock_);
+    measureDock_->hide();
+    auto* action = measureDock_->toggleViewAction();
+    action->setShortcut(Qt::Key_M);
+    auto* measuring = menuBar()->addMenu(tr("测量"));
+    measuring->addAction(action);
+    auto* select = createModeButton(bar);
+    select->setObjectName("selectButton");
+    select->setText(tr("选择"));
+    select->setToolTip(tr("选择单个实体或结构，按住 ⌘ 可多选。右键可隐藏或设置透明，右键拖动平移。"));
+    select->setIcon(QIcon(new SelectionIcon));
+    select->setCheckable(true);
+    select->setChecked(true);
+    bar->insertWidget(afterMeasure,select);
+    auto* measureButton = createMeasureButton(action, bar);
+    bar->insertWidget(afterMeasure,measureButton);
+    // An accessibility toggle updates the button and QAction check marks
+    // without firing QAction::triggered. Keep the dock in sync in that case.
+    connect(measureButton, &QToolButton::toggled, this, [this](bool checked) {
+        if (checked == measureDock_->isHidden()) measureDock_->setVisible(checked);
+    });
+    connect(select, &QToolButton::toggled, this, [this,select](bool checked){
+        if (checked) measureDock_->hide();
+        else if (!measureDock_->isVisible()) select->setChecked(true);
+    });
+    connect(measureDock_, &QDockWidget::visibilityChanged, this, [this,select](bool shown){
+        // A minimized main window may temporarily obscure the dock.
+        if (isMinimized()) return;
+        select->setChecked(!shown);
+        if (shown && !measure_->active()) {
+            measure_->activate();
+        } else if (!shown && measure_->active()) {
+            measure_->deactivate();
+            viewport_->captureMeasurements(false);
+            viewport_->showInputs({},{});
+            viewport_->setPickType(TopAbs_SHAPE);
+        }
+        updateSelection();
+    });
+    connect(measure_, &MeasurePanel::pickTypeRequested, this, [this](TopAbs_ShapeEnum type){
+        // Changing local topology clears OCCT's selection. Keep the previous
+        // body selection for Bounds, independent of the local A/B inputs.
+        QScopedValueRollback guard(changingPickType_, true);
+        viewport_->setPickType(type, measure_->pointSource(), measure_->faceSource());
+        viewport_->captureMeasurements(type != TopAbs_SHAPE);
+        if (type == TopAbs_SHAPE && !measure_->selection().isEmpty())
+            viewport_->selectNodes(measure_->selection());
+    });
+    connect(measure_, &MeasurePanel::inputsChanged, this, &MainWindow::updateMeasurementInputs);
+    connect(measure_, &MeasurePanel::annotationsChanged, this, [this]{
+        viewport_->setPins(measure_->annotations());
+    });
+    connect(measure_, &MeasurePanel::hint, this, [this](const QString& text){
+        statusBar()->showMessage(text,4000);
+    });
+    connect(viewport_, &Viewport::measurementPicked, this, [this]{
+        auto p = viewport_->hovered();
+        if (p.valid()) measure_->acceptPick(p);
+        else if (isGuide(measure_->pointSource()))
+            statusBar()->showMessage(tr("这里无法构造%1，请选择可见、完整且光滑的原始几何。")
+                                     .arg(MeasurePanel::guideName(measure_->pointSource())),2500);
+        else statusBar()->showMessage(tr("未命中，请靠近所需几何再点选。"),2500);
+    });
+    auto* selectionMenu = new QMenu(this);
+    selectionMenu->setObjectName("selectionMenu");
+    selectionMenu->addAction(tr("隐藏"), assembly_, &AssemblyPanel::hideSelected)
+        ->setObjectName("hideSelection");
+    auto* transparent = selectionMenu->addAction(tr("透明"), this, [this]{
+        assembly_->toggleTransparent();
+        viewport_->clearSelection(); // Reveal the new appearance without the selection tint.
+    });
+    transparent->setObjectName("toggleSelectionTransparency");
+    connect(viewport_, &Viewport::selectionChanged, selectionMenu, &QMenu::hide);
+    connect(assembly_, &AssemblyPanel::displayChanged, selectionMenu, &QMenu::hide);
+    connect(measureDock_, &QDockWidget::visibilityChanged, selectionMenu, &QMenu::hide);
+    connect(viewport_, &Viewport::selectionMenuRequested, this, [this,selectionMenu,transparent](QPoint pos){
+        if (measure_->active() || viewport_->clipped()) return;
+        const auto selected = viewport_->selectedNodes();
+        if (selected.isEmpty() || selected != assembly_->selectedLeaves()) return;
+        transparent->setText(assembly_->transparent().contains(selected) ? tr("取消透明") : tr("透明"));
+        selectionMenu->popup(pos);
+    });
+    clip_ = new ClipPanel(this);
+    addDockWidget(Qt::RightDockWidgetArea,clip_);
+    clip_->hide();
+    auto* clip = clip_->toggleViewAction();
+    clip->setShortcut(Qt::Key_S);
+    view->addAction(clip);
+    bar->addAction(clip);
+    bar->addAction(screenshot_);
+    bar->addAction(glb_);
+    connect(clip_, &ClipPanel::planeChanged, this, [this](int axis,double position,bool flip){
+        viewport_->setClip(axis,position,flip);
+        measure_->setClipped(axis >= 0);
+        updateActions();
+        if (axis < 0) measure_->setSelection(viewport_->selectedNodes());
+    });
+    windowMenu_ = menuBar()->addMenu(tr("窗口"));
+    windowMenu_->setObjectName("modelWindows");
+    showWindow_ = new QAction(this);
+    showWindow_->setMenuRole(QAction::NoRole);
+    showWindow_->setCheckable(true);
+    connect(showWindow_, &QAction::triggered, this, [this]{
+        if (isMinimized()) showNormal();
+        raise();
+        activateWindow();
+    });
+    auto* help = menuBar()->addMenu(tr("帮助"));
+    help->addAction(tr("显示视口尺寸"), this, [this]{ statusBar()->showMessage(viewport_->diagnostic(), 10000); });
+    selection_ = new QLabel;
+    selection_->setObjectName("selectionInfo");
+    selection_->setTextFormat(Qt::PlainText);
+    selection_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    info_ = new QLabel;
+    info_->setTextFormat(Qt::PlainText);
+    info_->setObjectName("modelInfo");
+    progress_ = new QProgressBar;
+    progress_->setRange(0,0);
+    progress_->setFixedWidth(100);
+    cancel_ = new QPushButton(tr("取消"));
+    cancel_->setObjectName("cancelLoad");
+    failures_ = new QPushButton;
+    failures_->setObjectName("openErrors");
+    failures_->hide();
+    connect(failures_, &QPushButton::clicked, this, [this]{
+        QMessageBox log(QMessageBox::Warning,tr("未打开的文件"),openErrors_.join("\n"),QMessageBox::Ok,this);
+        log.setTextFormat(Qt::PlainText);
+        log.exec();
+    });
+    warnings_ = new QPushButton;
+    warnings_->hide();
+    xtUnitButton_ = new QPushButton;
+    xtUnitButton_->setObjectName("xtUnitButton");
+    xtUnitButton_->setToolTip(changeXtUnit_->toolTip());
+    connect(xtUnitButton_, &QPushButton::clicked, changeXtUnit_, &QAction::trigger);
+    statusBar()->addWidget(selection_, 1);
+    statusBar()->addPermanentWidget(progress_);
+    statusBar()->addPermanentWidget(cancel_);
+    statusBar()->addPermanentWidget(failures_);
+    statusBar()->addPermanentWidget(warnings_);
+    statusBar()->addPermanentWidget(xtUnitButton_);
+    statusBar()->addPermanentWidget(info_);
+    progress_->hide();
+    cancel_->hide();
+    connect(cancel_, &QPushButton::clicked, this, &MainWindow::cancelLoad);
+    connect(warnings_, &QPushButton::clicked, this, [this]{
+        QMessageBox::warning(this, tr("导入诊断"), viewport_->document()->warnings.join("\n"));
+    });
+    connect(viewport_, &Viewport::selectionChanged, this, &MainWindow::updateSelection);
+    connect(viewport_, &Viewport::hoverChanged, this, &MainWindow::updateSelection);
+    connect(viewport_, &Viewport::initialized, this, [this]{
+        viewport_->applyDisplay(assembly_->hidden(), assembly_->transparent());
+        viewport_->setPickType(measure_->active() ? measure_->pickType() : TopAbs_SHAPE,
+                               measure_->active() ? measure_->pointSource() : SnapKind::Original,
+                               measure_->active() ? measure_->faceSource() : FaceUse::Bounded);
+        if (measure_->active()) updateMeasurementInputs();
+        viewport_->setPins(measure_->annotations());
+        clip_->apply();
+    });
+    connect(viewport_, &Viewport::failed, this, [this](const QString& error){
+        statusBar()->showMessage(error, viewport_->ready() ? 5000 : 0);
+    });
+    installDocument(makeDemo());
+    windows_->attach(this);
+}
+
+void MainWindow::updateMeasurementInputs() {
+    if (!measure_->active() || (measure_->previewingGuide() && measure_->result().ok()))
+        return viewport_->showInputs({},{});
+    viewport_->showInputs(measure_->first(),measure_->second(),measure_->visibleGuides(),measure_->precision());
+}
+
+void MainWindow::updateSelection() {
+    const auto selected = viewport_->selected();
+    const auto hover = viewport_->hovered();
+    const bool preview = hover.valid() && (!selected.valid() || hover.node != selected.node
+        || hover.snap != selected.snap || hover.parameter != selected.parameter || !hover.shape.IsSame(selected.shape));
+    const auto& pick = preview ? hover : selected;
+    if (!pick.valid()) {
+        selection_->setText(tr("中键或 ⌥ 拖动旋转    右键或 ⇧⌥ 拖动平移    滚轮缩放    F 适应"));
+        return;
+    }
+    auto label = preview ? tr("悬停") : tr("已选");
+    const auto type = viewport_->pickType();
+    if (isGuide(pick.snap)) {
+        label = MeasurePanel::guideName(pick.snap);
+        if (pick.aligned) label += tr(" · 已吸附轴向极点");
+        if (const auto frame = guideFrame(pick))
+            label += tr("    X %1    Y %2    Z %3 mm")
+                .arg(mm(frame->origin.X()),mm(frame->origin.Y()),mm(frame->origin.Z()));
+    } else if (type == TopAbs_VERTEX && pick.isPoint()) {
+        const auto p = snappedPoint(pick);
+        label += pick.isMidpoint() ? tr("线段中点")
+            : pick.snap == SnapKind::CircleCenter ? tr("圆心")
+            : pick.snap == SnapKind::Extremum ? tr("曲线极点") : tr("顶点");
+        if (pick.snap == SnapKind::CircleCenter)
+            if (const auto r = circleRadius(pick.shape))
+                label += tr("   Ø%1   R%2 mm").arg(mm(2. * *r),mm(*r));
+        if (p) label += tr("    X %1    Y %2    Z %3 mm").arg(mm(p->X()), mm(p->Y()), mm(p->Z()));
+    } else {
+        const auto doc = viewport_->document();
+        if (type == TopAbs_EDGE) label += tr("边");
+        else if (type == TopAbs_FACE) label += tr("面");
+        else if (!doc->meshOnly() && TopExp_Explorer(pick.shape, TopAbs_SOLID).More()) label += tr("实体");
+        else label += tr("结构");
+        label += "    " + doc->nodes[pick.node].name;
+        if (!preview && !measure_->active()) label += tr("    右键可隐藏或设置透明");
+    }
+    selection_->setText(label);
+}
+
+void MainWindow::openFiles(const QStringList& paths) {
+    windows_->enqueue(paths);
+}
+
+void MainWindow::replaceFile(const QString& path) {
+    if (prompting_) return;
+    // Only the published document owns the chosen unit, even after a failed or cancelled change.
+    const auto doc = viewport_->document();
+    if (doc && doc->sourceFormat == "X_T" && QFileInfo(path) == QFileInfo(sourcePath_))
+        windows_->replace(this, path, xtUnitFactors.at(xtUnitIndex(doc->sourceUnit)));
+    else windows_->replace(this, path);
+}
+
+void MainWindow::changeXtUnit() {
+    const auto doc = viewport_->document();
+    if (prompting_ || loading() || !doc || doc->sourceFormat != "X_T" || sourcePath_.isEmpty()) return;
+    const QScopedValueRollback guard(prompting_, true);
+    QInputDialog units(this);
+    units.setObjectName("xtUnits");
+    units.setWindowTitle(tr("更改 X_T 源单位"));
+    units.setLabelText(tr("请选择源文件使用的长度单位。X_T 默认按米读入。\n更改后将重新载入当前模型，测量结果仍以毫米显示。"));
+    units.setComboBoxItems({tr("米 (m)"),tr("毫米 (mm)"),tr("英寸 (in)")});
+    units.setComboBoxEditable(false);
+    const int current = xtUnitIndex(doc->sourceUnit);
+    units.setTextValue(units.comboBoxItems().at(current));
+    units.setOkButtonText(tr("重新载入"));
+    units.setCancelButtonText(tr("取消"));
+    if (units.exec() != QDialog::Accepted) return;
+    const int selected = units.comboBoxItems().indexOf(units.textValue());
+    if (selected < 0 || selected == current) return;
+    windows_->replace(this, sourcePath_, xtUnitFactors.at(selected));
+}
+
+bool MainWindow::loading() const { return windows_->busy(); }
+void MainWindow::cancelLoad() { windows_->cancel(); }
+
+void MainWindow::showLoadState(const QString& message, bool cancelling) {
+    const auto busy = loading();
+    progress_->setVisible(busy);
+    cancel_->setVisible(busy);
+    cancel_->setEnabled(!cancelling);
+    cancel_->setToolTip(tr("取消正在读取和等待中的文件，保留已打开的模型"));
+    if (busy) {
+        failures_->hide();
+        statusBar()->showMessage(message);
+    } else {
+        statusBar()->clearMessage();
+    }
+    updateActions();
+}
+
+void MainWindow::showOpenErrors(const QStringList& errors) {
+    openErrors_ = errors;
+    failures_->setVisible(!errors.isEmpty());
+    if (errors.isEmpty()) return;
+    failures_->setText(tr("%1 份未打开").arg(errors.size()));
+    failures_->setToolTip(tr("查看未打开的文件及原因"));
+    statusBar()->showMessage(errors.last() + tr("  当前模型已保留。"),12000);
+}
+
+void MainWindow::updateActions() {
+    const auto doc = viewport_->document();
+    screenshot_->setEnabled(!loading());
+    reload_->setEnabled(!sourcePath_.isEmpty() && !loading());
+    changeXtUnit_->setEnabled(changeXtUnit_->isVisible() && reload_->isEnabled());
+    xtUnitButton_->setEnabled(changeXtUnit_->isEnabled());
+    const bool allowed = doc && doc->generation && doc->internalUnit == "mm" && !doc->sourceUnit.trimmed().isEmpty();
+    glb_->setEnabled(allowed && !loading());
+    glb_->setText(doc && !doc->complete ? tr("导出 GLB（部分模型，含隐藏零件）…")
+                                        : tr("导出 GLB（含隐藏零件）…"));
+    glb_->setToolTip(!allowed ? tr("请先打开有明确单位的模型。")
+        : !doc->complete ? tr("只导出已读入的部分几何，包含隐藏零件。缺失内容无法恢复。")
+        : tr("导出所有已读入几何及基础色，包含隐藏零件。忽略剖切、临时透明和标注。"));
+}
+
+QString MainWindow::saveTarget(bool glb, bool& overwrite) {
+    const QString name = QFileInfo(viewport_->document()->fileName).completeBaseName();
+    const bool partial = !viewport_->document()->complete;
+    const auto title = partial ? tr("导出部分模型 · 仅含已导入几何，含隐藏零件") : tr("导出 GLB · 包含隐藏零件");
+    QFileDialog dialog(this,glb ? title : tr("保存当前视口 · 含剖切和可见测量标注"),
+                       {},glb ? tr("GLB 模型 (*.glb)") : tr("PNG 图像 (*.png)"));
+    dialog.setOptions(QFileDialog::DontUseNativeDialog | QFileDialog::DontConfirmOverwrite);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix(glb ? "glb" : "png");
+    dialog.selectFile(name + (glb ? (partial ? tr("_部分模型.glb") : tr("_模型.glb")) : tr("_视图.png")));
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return {};
+    const auto path = dialog.selectedFiles().first();
+    const QFileInfo target(path);
+    if (target.exists() && windows_->isSource(target)) {
+        QMessageBox::warning(this,tr("无法保存"),tr("请勿覆盖已打开或等待读取的源模型。"));
+        return {};
+    }
+    overwrite = target.isFile();
+    if (overwrite) {
+        QMessageBox ask(QMessageBox::Question,tr("替换文件"),
+            tr("已存在同名文件，确定替换“%1”吗？").arg(target.fileName()),
+            QMessageBox::Yes | QMessageBox::Cancel,this);
+        ask.setOption(QMessageBox::Option::DontUseNativeDialog);
+        ask.setTextFormat(Qt::PlainText);
+        ask.setDefaultButton(QMessageBox::Cancel);
+        if (ask.exec() != QMessageBox::Yes) return {};
+    }
+    return path;
+}
+
+void MainWindow::exportModel() {
+    const auto doc = viewport_->document();
+    if (!doc || loading() || prompting_ || !glb_->isEnabled()) return;
+    const QScopedValueRollback guard(prompting_, true);
+    bool overwrite = false;
+    if (!doc->complete) {
+        QMessageBox ask(QMessageBox::Warning,tr("导出部分模型"),
+            doc->sourceFormat == "X_T"
+                ? tr("此 X_T 仅部分还原。GLB 将保存已读入的几何，包含近似预览和隐藏件。继续导出吗？")
+                : tr("源模型存在异常。GLB 仅包含已成功读入的几何（含隐藏零件），无法补全缺失内容。继续导出吗？"),
+            QMessageBox::Yes | QMessageBox::Cancel,this);
+        ask.setObjectName("partialExport");
+        ask.setOption(QMessageBox::Option::DontUseNativeDialog);
+        ask.setDefaultButton(QMessageBox::Cancel);
+        if (ask.exec() != QMessageBox::Yes) return;
+    }
+    const auto path = saveTarget(true,overwrite);
+    if (path.isEmpty()) return;
+    // Read only the published triangulations, with UI commands suspended.
+    // The export has no access to the viewport, clipping or visibility state.
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const auto error = exportGlb(*doc,path,overwrite);
+    QApplication::restoreOverrideCursor();
+    if (!error.isEmpty()) QMessageBox::warning(this,tr("无法导出 GLB"),error);
+    else statusBar()->showMessage((doc->complete ? tr("已导出 GLB（含隐藏零件）  %1")
+                                               : tr("已导出部分模型（仅含已导入几何）  %1"))
+                                     .arg(QFileInfo(path).fileName()),6000);
+}
+
+bool MainWindow::exportView() {
+    const QScopedValueRollback guard(prompting_, true);
+    const auto frame = viewport_->captureFrame();
+    if (frame.isNull()) {
+        statusBar()->showMessage(tr("未能获取视口图像，请在模型显示后重试。"),5000);
+        return false;
+    }
+    bool overwrite = false;
+    const auto path = saveTarget(false,overwrite);
+    if (path.isEmpty()) return false;
+    auto error = savePng(path,frame,overwrite);
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this,tr("无法保存截图"),error);
+        return false;
+    }
+    statusBar()->showMessage(tr("已保存 %1    %2 × %3 像素")
+        .arg(QFileInfo(path).fileName()).arg(frame.width()).arg(frame.height()),6000);
+    return true;
+}
+
+bool MainWindow::confirmEndSession(bool closing) {
+    const QScopedValueRollback guard(prompting_, true);
+    QMessageBox ask(QMessageBox::Warning,tr("保留评审截图"),
+        tr("%1 项固定测量只保留在当前会话。%2后会清除这些结果。")
+            .arg(measure_->pins().size()).arg(closing ? tr("关闭") : tr("换模型")),
+        QMessageBox::Cancel,this);
+    ask.setOption(QMessageBox::Option::DontUseNativeDialog);
+    auto* save = ask.addButton(tr("先截图…"),QMessageBox::AcceptRole);
+    auto* discard = ask.addButton(closing ? tr("直接关闭") : tr("直接替换"),QMessageBox::DestructiveRole);
+    ask.setDefaultButton(QMessageBox::Cancel);
+    ask.exec();
+    return ask.clickedButton() == discard || (ask.clickedButton() == save && exportView());
+}
+
+bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
+    if (!viewport_->setDocument(doc)) return false;
+    sourcePath_ = source;
+    clip_->setBounds(doc->bounds);
+    clip_->toggleViewAction()->setEnabled(doc->complete);
+    clip_->toggleViewAction()->setToolTip(doc->complete ? tr("开关剖切面") : tr("模型不完整，已停用剖切。"));
+    if (measure_->active()) measureDock_->hide();
+    measure_->setDocument(doc);
+    auto* measureAction = measureDock_->toggleViewAction();
+    measureAction->setEnabled(doc->canMeasure());
+    measureAction->setToolTip(!doc->canMeasure() ? tr("无法确认几何或长度单位，请查看导入诊断。")
+        : !doc->complete ? tr("局部精确测量。世界包围盒可选完整零件，或切换「显示估算」。")
+        : doc->meshOnly() ? tr("网格仅支持近似包围盒。") : tr("打开或关闭顶部测量工具栏  M"));
+    assembly_->setDocument(doc);
+    if (doc->generation && !assemblyDock_->isVisible()) {
+        assemblyDock_->show();
+        resizeDocks({assemblyDock_},{250},Qt::Horizontal);
+    }
+    viewport_->setPickType(TopAbs_SHAPE);
+    setWindowTitle(doc->fileName + tr(" — EasyViewer"));
+    showWindow_->setText(QString(doc->fileName).replace("&","&&"));
+    auto leaves = std::count_if(doc->nodes.cbegin(), doc->nodes.cend(),
+                                [](const auto& node){ return !node.shape.IsNull(); });
+    const bool xt = doc->sourceFormat == "X_T";
+    changeXtUnit_->setVisible(xt);
+    xtUnitButton_->setVisible(xt);
+    if (xt) xtUnitButton_->setText(tr("源单位 %1…").arg(doc->sourceUnit));
+    auto info = xt ? tr("X_T    %1 件").arg(leaves)
+                   : tr("%1    源 %2    %3 件").arg(doc->sourceFormat, doc->sourceUnit).arg(leaves);
+    if (doc->meshOnly()) info += tr(" · 网格近似");
+    else if (!doc->solids) info += tr(" · 无实体");
+    if (doc->complete) {
+        const auto& b = doc->bounds;
+        info += tr("     %1 × %2 × %3 mm").arg(mm(b.span(0)),mm(b.span(1)),mm(b.span(2)));
+    } else if (doc->sourceFormat == "X_T" && doc->canMeasure()) {
+        info += tr("    部分还原 · 可局部测量");
+    } else info += doc->canMeasure() ? tr("    模型有异常 · 可局部测量") : tr("    部分模型 · 仅预览");
+    info_->setText(info);
+    info_->setToolTip(doc->complete ? tr("世界轴对齐外形，按 X、Y、Z 排列，含隐藏件")
+                                   : doc->warnings.join('\n'));
+    warnings_->setText(tr("%1 条提示").arg(doc->warnings.size()));
+    warnings_->setVisible(!doc->warnings.isEmpty());
+    updateActions();
+    updateSelection();
+    return true;
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == viewport_) {
+        if (event->type() == QEvent::DragEnter) {
+            dragEnterEvent(static_cast<QDragEnterEvent*>(event));
+            return true;
+        }
+        if (event->type() == QEvent::Drop) {
+            dropEvent(static_cast<QDropEvent*>(event));
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched,event);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* e) {
+    if (!droppedFiles(e->mimeData()).isEmpty() && e->possibleActions().testFlag(Qt::CopyAction)) {
+        e->setDropAction(Qt::CopyAction);
+        e->accept();
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent* e) {
+    const auto paths = droppedFiles(e->mimeData());
+    if (!paths.isEmpty() && e->possibleActions().testFlag(Qt::CopyAction)) {
+        e->setDropAction(Qt::CopyAction);
+        e->accept();
+        // Leave Cocoa's drag session before showing a modal unit picker.
+        QTimer::singleShot(0, this, [this, paths]{ openFiles(paths); });
+    }
+}
+
+MainWindow::~MainWindow() {
+    // QMainWindow hides its docks again after the derived object is gone.
+    disconnect(measureDock_,nullptr,this,nullptr);
+    disconnect(measure_,nullptr,this,nullptr);
+    windows_->detach(this);
+    viewport_->shutdown();
+}
+void MainWindow::closeEvent(QCloseEvent* e) {
+    if (prompting_) return e->ignore();
+    if (!measure_->pins().isEmpty()) {
+        if (!confirmEndSession(true)) return e->ignore();
+    }
+    windows_->detach(this);
+    viewport_->shutdown();
+    QMainWindow::closeEvent(e);
+}
+}

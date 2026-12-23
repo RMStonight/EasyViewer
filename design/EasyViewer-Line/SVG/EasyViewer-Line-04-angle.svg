@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 04 V 形量角</title>
+  <desc id="desc">取 Viewer 的首字母 V，两条斜线之间展开弧形刻度。</desc>
+  <path id="tile" d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="#FFFFFF" stroke="#D8DFE8" stroke-width="4"/>
+  <g transform="translate(512 504) scale(0.94) translate(-512 -504)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g id="regular">
+      <path d="M224 251 L512 788 L800 251" stroke="#17263B" stroke-width="49"/>
+      <path d="M326 441 A395 395 0 0 1 698 441" stroke="#0A69F5" stroke-width="40"/>
+      <path d="M512 393 V303 M417 405 L403 349 M607 405 L621 349" stroke="#0A69F5" stroke-width="33"/>
+    </g>
+    <g id="compact" display="none">
+      <path d="M224 251 L512 788 L800 251" stroke="#17263B" stroke-width="76"/>
+      <path d="M326 441 A395 395 0 0 1 698 441" stroke="#0A69F5" stroke-width="67"/>
+      <path d="M512 393 V303" stroke="#0A69F5" stroke-width="52"/>
+    </g>
+  </g>
+</svg>

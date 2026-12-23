@@ -1,0 +1,264 @@
+#include "cad/XtImport.h"
+#include "cad/XtGeometry.h"
+
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace rcv {
+namespace {
+using xt::Node;
+
+struct Failure { ImportError code; QString message; };
+void require(bool ok) {
+    if (!ok) throw Failure{ImportError::InvalidInput, "X_T 装配或几何引用无效。"};
+}
+Bounds bounds(const Bnd_Box& box) {
+    require(!box.IsVoid() && !box.IsOpen());
+    Bounds result;
+    auto& [lo, hi] = result;
+    box.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    for (int i = 0; i < 3; ++i)
+        require(std::isfinite(lo[i]) && std::isfinite(hi[i]) && lo[i] >= -1.e10 && hi[i] <= 1.e10);
+    return result;
+}
+
+// Transmit indices are file-local, including when two definitions use the
+// same node_id. Build reverse owner lists once and share immutable definitions.
+class Assembly {
+public:
+    Assembly(const xt::Nodes& nodes, double scale, Document& doc,
+             const std::function<bool()>& stop, const std::function<void(QString)>& report)
+        : geometry(nodes, scale, stop), doc(doc), stop(stop), report(report) {}
+
+    void read(const xt::Nodes& data) {
+        QVector<int> parts;
+        QSet<int> referenced;
+        auto keys = data.keys();
+        std::sort(keys.begin(), keys.end());
+        for (int id : std::as_const(keys)) {
+            const auto& n = geometry.get(id);
+            switch (n.type) {
+            case 10: case 12: parts.append(id); break;
+            case 11:
+                geometry.get(n.ref(5), 10);
+                instances[n.ref(5)].append(id);
+                referenced.insert(n.ref(3));
+                break;
+            case 14: {
+                const auto& shell = geometry.get(n.ref(6), 13);
+                int body = shell.ref(2);
+                if (!body) body = geometry.get(shell.ref(7), 19).ref(2);
+                geometry.get(body, 12);
+                faces[body].append(id);
+                ++total;
+                break;
+            }
+            case 81: attribute(n); break;
+            }
+        }
+        Bnd_Box box;
+        elapsed.start();
+        for (int id : std::as_const(parts))
+            if (!referenced.contains(id)) box.Add(visit(id, -1, 0, {}));
+        require(visited.size() == parts.size());
+        if (box.IsVoid() || !doc.displayTriangleCount)
+            throw Failure{ImportError::UnsupportedGeometry, "X_T 中没有可可靠重建的曲面。请从原软件另存为 STEP。"};
+        doc.bounds = bounds(box);
+        if (skipped || omitted || approx || openSolids) {
+            doc.complete = false;
+            doc.partialMeasurement = std::any_of(doc.nodes.cbegin(),doc.nodes.cend(),[](const Occurrence& n){
+                return (n.measurementGeometry && !n.measurementGeometry->IsEmpty()) ||
+                       (n.analyticSupports && !n.analyticSupports->IsEmpty());
+            });
+            doc.warnings << QStringLiteral("X_T 共 %1 个源面，按定义统计。%2 个面通过精确测量校验，%3 个面仅供近似预览，%4 个面未能重建。")
+                .arg(total).arg(total-omitted-approx).arg(approx).arg(omitted);
+            if (omitted) doc.warnings << QStringLiteral("未能重建的面保留可读边界。");
+            if (skipped) doc.warnings << QStringLiteral("%1 个结构无可用几何。").arg(skipped);
+            if (supports) doc.warnings << QStringLiteral("其中 %1 个近似显示的面保留了原始平面或圆柱面。原始平面可用于无限平面测量，近似边界不参与精确测距。").arg(supports);
+            if (openSolids) doc.warnings << QStringLiteral("%1 个体仅还原为独立曲面，不提供封闭实体间隙。").arg(openSolids);
+            doc.warnings << (doc.partialMeasurement ?
+                QStringLiteral("精确测量仅限可核验的原始几何。整模精确包围盒和剖切已停用，世界包围盒可切换「显示估算」。") :
+                QStringLiteral("没有可核验的原始几何，已停用测量和剖切。"));
+            doc.warnings << QStringLiteral("导出 GLB 包含已读入的几何，包括近似预览和隐藏件。");
+        }
+    }
+
+private:
+    xt::Geometry geometry;
+    Document& doc;
+    const std::function<bool()>& stop;
+    const std::function<void(QString)>& report;
+    QElapsedTimer elapsed;
+    QHash<int, QVector<int>> instances, faces;
+    QHash<int, Quantity_Color> colors;
+    QHash<int, QString> names;
+    QHash<int, xt::Part> cache;
+    QSet<int> visiting, visited;
+    int total = 0, skipped = 0, omitted = 0, approx = 0, supports = 0, openSolids = 0, expanded = 0;
+
+    void attribute(const Node& a) {
+        if (a.values.size() < 8 || !a.ref(7) || !a.ref(1)) return;
+        const int type = geometry.get(a.ref(1), 80).ref(2);
+        const auto& v = geometry.get(a.ref(7));
+        if (type == 8001 && v.type == 83 && v.values.size() == 3) {
+            for (double c : v.values) if (!(c >= 0 && c <= 1)) return;
+            colors.insert(a.ref(2), Quantity_Color(v.number(0), v.number(1), v.number(2), Quantity_TOC_sRGB));
+        } else if (type == 8017 && v.type == 84 && v.values.size() <= 1024) {
+            QByteArray raw;
+            for (double c : v.values) if (c > 0 && c <= 255) raw.append(char(int(c)));
+            const auto name = QString::fromUtf8(raw).simplified();
+            if (!name.isEmpty() && !name.contains(QChar::ReplacementCharacter)) names.insert(a.ref(2), name);
+        }
+    }
+
+    TopLoc_Location transform(int index) const {
+        if (!index) return {};
+        const auto& t = geometry.get(index, 100);
+        // XT stores (R * p + t) * scale. A TopLoc_Location must be rigid.
+        const gp_XYZ translation = geometry.point(t, 13).XYZ();
+        const gp_Mat matrix(t.number(4), t.number(5), t.number(6), t.number(7), t.number(8),
+                            t.number(9), t.number(10), t.number(11), t.number(12));
+        const auto product = matrix.Transposed() * matrix;
+        if (std::abs(t.number(16) - 1.) > 1.e-12 || matrix.Determinant() < 0 || (t.ref(17) & ~3))
+            throw Failure{ImportError::UnsupportedGeometry, "X_T 暂不支持缩放、镜像或非刚性实例变换。"};
+        for (int i = 1; i <= 3; ++i) {
+            for (int j = 1; j <= 3; ++j)
+                require(std::abs(product.Value(i, j) - (i == j ? 1. : 0.)) < 1.e-10);
+            const double p = t.values.at(17 + i);
+            require(std::isnan(p) || p == 0.);
+        }
+        if (t.ref(17) == 0 && translation.SquareModulus() == 0. &&
+            matrix.Value(1,1) == 1. && matrix.Value(2,2) == 1. && matrix.Value(3,3) == 1. &&
+            matrix.Value(1,2) == 0 && matrix.Value(1,3) == 0 && matrix.Value(2,3) == 0)
+            return {};
+        gp_Trsf tr;
+        tr.SetValues(t.number(4), t.number(5), t.number(6), translation.X(),
+                     t.number(7), t.number(8), t.number(9), translation.Y(),
+                     t.number(10), t.number(11), t.number(12), translation.Z());
+        return TopLoc_Location(tr);
+    }
+
+    Bnd_Box visit(int id, int parent, int instance, const TopLoc_Location& world) {
+        if (stop && stop()) throw Failure{ImportError::Cancelled, {}};
+        require(!visiting.contains(id) && visiting.size() < 100);
+        if (++expanded > 100000)
+            throw Failure{ImportError::ResourceLimit, "X_T 展开的装配超出本机预览预算。"};
+        visiting.insert(id);
+        const auto leave = qScopeGuard([&] { visiting.remove(id); });
+        visited.insert(id);
+        const auto& def = geometry.get(id);
+        require(def.type == 10 || def.type == 12);
+        const int index = doc.nodes.size();
+        Occurrence item;
+        item.parent = parent;
+        item.definitionId = QString::number(id);
+        item.id = parent < 0 ? item.definitionId : doc.nodes.at(parent).id + "/" + QString::number(instance);
+        if (instance) item.localToParent = transform(geometry.get(instance, 11).ref(4));
+        item.localToWorld = world * item.localToParent;
+        const auto label = def.type == 10 ? QStringLiteral("装配") :
+                           def.ref(16) == 3 ? QStringLiteral("片体") : QStringLiteral("体");
+        item.name = names.value(instance, names.value(id, label + " " + item.definitionId));
+        if (colors.contains(instance)) item.color = colors.value(instance);
+        else if (colors.contains(id)) item.color = colors.value(id);
+        Bnd_Box box;
+        if (def.type == 10) {
+            doc.nodes.append(item);
+            for (int child : instances.value(id)) {
+                const int pos = doc.nodes.size();
+                auto childBox = visit(geometry.get(child, 11).ref(3), index, child, item.localToWorld);
+                if (childBox.IsVoid() || doc.nodes.at(pos).geometryOmitted)
+                    doc.nodes[index].geometryOmitted = true;
+                box.Add(childBox);
+            }
+            if (box.IsVoid()) { doc.nodes.removeLast(); return {}; }
+        } else {
+            if (!cache.contains(id)) {
+                auto part = geometry.build(faces.value(id), colors);
+                if (part.shape.IsNull()) ++skipped;
+                if (def.ref(16) != 3) ++openSolids;
+                omitted += part.omitted;
+                approx += part.approximate;
+                supports += part.analyticSupports.Extent();
+                cache.insert(id, std::move(part));
+                if (report && elapsed.elapsed() > 250) {
+                    report(QStringLiteral("正在还原 X_T 曲面… 已处理 %1 / %2 个定义").arg(cache.size()).arg(faces.size()));
+                    elapsed.restart();
+                }
+            }
+            const auto& part = cache.constFind(id).value();
+            if (part.shape.IsNull()) return {};
+            item.shape = part.shape.Moved(item.localToWorld);
+            item.geometryOmitted = part.omitted || part.approximate || def.ref(16) != 3;
+            item.displayTriangleCount = part.triangles;
+            for (const auto& style : part.colors)
+                item.subshapeColors.append({style.shape.Moved(item.localToWorld), style.color});
+            auto allowed = std::make_shared<TopTools_MapOfShape>();
+            for (TopTools_MapOfShape::Iterator it(part.original); it.More(); it.Next())
+                allowed->Add(it.Key().Moved(item.localToWorld));
+            item.measurementGeometry = std::move(allowed);
+            if (!part.analyticSupports.IsEmpty()) {
+                auto analytic = std::make_shared<TopTools_MapOfShape>();
+                for (TopTools_MapOfShape::Iterator it(part.analyticSupports); it.More(); it.Next())
+                    analytic->Add(it.Key().Moved(item.localToWorld));
+                item.analyticSupports = std::move(analytic);
+            }
+            if (item.geometryOmitted) BRepBndLib::Add(item.shape, box);
+            else BRepBndLib::AddOptimal(item.shape,box,false,false);
+            doc.displayFaceCount += part.surfaces;
+            doc.displayTriangleCount += part.triangles;
+            if (doc.displayTriangleCount > 20000000 || doc.displayFaceCount > 500000)
+                throw Failure{ImportError::ResourceLimit, "X_T 显示几何超出本机预览预算。"};
+            doc.nodes.append(std::move(item));
+        }
+        doc.nodes[index].bounds = bounds(box);
+        return box;
+    }
+};
+}
+
+ImportResult importXt(const QString& path, quint64 generation, double factor,
+                      const std::function<bool()>& cancelled,
+                      const std::function<void(QString)>& progress) try {
+    const auto info = QFileInfo(path);
+    if (info.suffix().compare("x_t", Qt::CaseInsensitive) != 0)
+        throw Failure{ImportError::UnsupportedFormat, "请选择 Parasolid 文本 X_T 文件。"};
+    if (factor != 1. && factor != 1000. && factor != 25.4)
+        throw Failure{ImportError::UnitUnknown, "请确认 X_T 源单位。"};
+    if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
+    QFile file(path);
+    if (path.contains(QChar::Null) || path.startsWith("//") || !info.isFile() || !file.open(QIODevice::ReadOnly))
+        throw Failure{ImportError::InvalidInput, "无法读取本地 X_T 文件。"};
+    if (file.size() > xt::MaxBytes)
+        throw Failure{ImportError::ResourceLimit, "X_T 超过 128 MiB 的预览上限。"};
+    if (progress) progress("正在读取 X_T 文本和装配索引…");
+    auto buffer = file.read(xt::MaxBytes + 1);
+    if (file.error() != QFile::NoError || buffer.size() != file.size())
+        throw Failure{ImportError::InvalidInput, "X_T 文件读取不完整。"};
+    auto data = xt::decode(std::move(buffer), cancelled);
+    auto doc = std::make_shared<Document>();
+    doc->generation = generation;
+    doc->fileName = info.fileName();
+    doc->sourceFormat = "X_T";
+    doc->sourceUnit = factor == 1000. ? "m" : factor == 1. ? "mm" : "inch";
+    Assembly(data, factor, *doc, cancelled, progress).read(data);
+    if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
+    return {std::move(doc), {}};
+} catch (const Failure& f) {
+    return {{}, f.message, f.code == ImportError::Cancelled, f.code};
+} catch (const std::bad_alloc&) {
+    return {{}, "内存不足，无法还原 X_T 模型。", false, ImportError::ResourceLimit};
+} catch (const std::runtime_error& e) {
+    if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
+    return {{}, QString::fromUtf8(e.what()), false, ImportError::InvalidInput};
+} catch (...) {
+    return {{}, "X_T 几何转换失败，请检查源文件。", false, ImportError::ConversionFailed};
+}
+}

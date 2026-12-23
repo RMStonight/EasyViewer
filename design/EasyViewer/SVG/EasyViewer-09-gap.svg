@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">EasyViewer · 09 平面间距</title>
+  <desc id="desc">连接两块平行板的对应点，标出面间距离。</desc>
+  <defs>
+    <filter id="tile-shadow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dx="0" dy="15" result="offset"/>
+      <feFlood flood-color="#04132b" flood-opacity="0.21"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="404" y1="84" x2="591" y2="924">
+      <stop offset="0%" stop-color="#173967"/>
+      <stop offset="50%" stop-color="#102954"/>
+      <stop offset="100%" stop-color="#081438"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="327" cy="105" r="748">
+      <stop offset="0%" stop-color="#5788bf" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#5788bf" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="84" x2="512" y2="924">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="73%" stop-color="#00092a" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00092a" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="relief" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="0" dy="10" result="offset"/>
+      <feFlood flood-color="#030d34" flood-opacity="0.24"/>
+      <feComposite in2="offset" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="cap" gradientUnits="userSpaceOnUse" x1="400" y1="-120" x2="623" y2="127">
+      <stop offset="0%" stop-color="#f0ffff"/>
+      <stop offset="100%" stop-color="#65efff"/>
+    </linearGradient>
+    <linearGradient id="base" gradientUnits="userSpaceOnUse" x1="372" y1="-110" x2="575" y2="144">
+      <stop offset="0%" stop-color="#43bcff"/>
+      <stop offset="100%" stop-color="#1064e4"/>
+    </linearGradient>
+    <linearGradient id="wall" gradientUnits="userSpaceOnUse" x1="194" y1="0" x2="830" y2="0">
+      <stop offset="0%" stop-color="#3fe6ef"/>
+      <stop offset="45%" stop-color="#1ec1dc"/>
+      <stop offset="55%" stop-color="#0ba0c6"/>
+      <stop offset="100%" stop-color="#0784ab"/>
+    </linearGradient>
+    <linearGradient id="skirt" gradientUnits="userSpaceOnUse" x1="194" y1="0" x2="830" y2="0">
+      <stop offset="0%" stop-color="#2282ef"/>
+      <stop offset="45%" stop-color="#215eda"/>
+      <stop offset="55%" stop-color="#1533a4"/>
+      <stop offset="100%" stop-color="#224fd5"/>
+    </linearGradient>
+  </defs>
+  <g id="background">
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#tile)" filter="url(#tile-shadow)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="url(#light)"/>
+    <path d="M388 84 H636 C740 84 795 84 838 107 C870 124 892 146 909 178 C932 221 932 276 932 380 V628 C932 732 932 787 909 830 C892 862 870 884 838 901 C795 924 740 924 636 924 H388 C284 924 229 924 186 901 C154 884 132 862 115 830 C92 787 92 732 92 628 V380 C92 276 92 221 115 178 C132 146 154 124 186 107 C229 84 284 84 388 84 Z" fill="none" stroke="url(#rim)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="regular" filter="url(#relief)">
+    <g transform="translate(39 38) scale(.924)">
+      <g transform="translate(0 674)">
+        <path d="M196 0 H828 V49 Q828 63 799 76 L555 183 Q512 202 469 183 L225 76 Q196 63 196 49 Z" fill="url(#skirt)"/>
+        <path d="M196 0 Q196 -14 225 -27 L469 -134 Q512 -153 555 -134 L799 -27 Q828 -14 828 0 Q828 14 799 27 L555 134 Q512 153 469 134 L225 27 Q196 14 196 0 Z" fill="url(#base)"/>
+      </g>
+      <g transform="translate(0 290)">
+        <path d="M196 0 H828 V49 Q828 63 799 76 L555 183 Q512 202 469 183 L225 76 Q196 63 196 49 Z" fill="url(#wall)"/>
+        <path d="M196 0 Q196 -14 225 -27 L469 -134 Q512 -153 555 -134 L799 -27 Q828 -14 828 0 Q828 14 799 27 L555 134 Q512 153 469 134 L225 27 Q196 14 196 0 Z" fill="url(#cap)"/>
+      </g>
+      <g id="distance">
+        <path d="M512 431 V815" fill="none" stroke="#0c2757" stroke-width="61" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="512" cy="431" r="54" fill="#0c2757"/>
+        <circle cx="512" cy="815" r="54" fill="#0c2757"/>
+        <path d="M512 431 V815" fill="none" stroke="#ffbf2e" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="512" cy="431" r="39" fill="#ffdf63"/>
+        <circle cx="512" cy="815" r="39" fill="#ffae19"/>
+      </g>
+    </g>
+  </g>
+  <g id="compact" display="none">
+    <g transform="translate(39 38) scale(.924)">
+      <g transform="translate(0 674)">
+        <path d="M196 0 H828 V49 Q828 63 799 76 L555 183 Q512 202 469 183 L225 76 Q196 63 196 49 Z" fill="url(#skirt)"/>
+        <path d="M196 0 Q196 -14 225 -27 L469 -134 Q512 -153 555 -134 L799 -27 Q828 -14 828 0 Q828 14 799 27 L555 134 Q512 153 469 134 L225 27 Q196 14 196 0 Z" fill="url(#base)"/>
+      </g>
+      <g transform="translate(0 290)">
+        <path d="M196 0 H828 V49 Q828 63 799 76 L555 183 Q512 202 469 183 L225 76 Q196 63 196 49 Z" fill="url(#wall)"/>
+        <path d="M196 0 Q196 -14 225 -27 L469 -134 Q512 -153 555 -134 L799 -27 Q828 -14 828 0 Q828 14 799 27 L555 134 Q512 153 469 134 L225 27 Q196 14 196 0 Z" fill="url(#cap)"/>
+      </g>
+      <g>
+        <path d="M512 431 V815" fill="none" stroke="#0c2757" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="512" cy="431" r="73" fill="#0c2757"/>
+        <circle cx="512" cy="815" r="73" fill="#0c2757"/>
+        <path d="M512 431 V815" fill="none" stroke="#ffbf2e" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="512" cy="431" r="54" fill="#ffdf63"/>
+        <circle cx="512" cy="815" r="54" fill="#ffae19"/>
+      </g>
+    </g>
+  </g>
+</svg>

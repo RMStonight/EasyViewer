@@ -1,0 +1,132 @@
+# EasyViewer 本机内测说明
+
+此版在 Apple M2、macOS 26.3、SDK 26.2、Apple Clang 17、Qt 6.12.0 和 OCCT 7.9.3 下开发。使用 Homebrew 的 qtbase、opencascade 与 Ninja。本机预设按已装依赖的最低二进制版本设置为 macOS 26.0，其他版本和架构未验证。开发构建依赖本机环境。更多记录见 [开发状态](work/STATUS.md)，内测副本的操作说明见 [使用说明](release/README_使用说明.md)。
+
+## 编译和启动
+
+本轮独立内测副本位于 `build/internal-0.1.10/EasyViewer.app`。在工程根目录执行下面的命令打开安装板。空启动用 `open build/internal-0.1.10/EasyViewer.app`。
+
+```sh
+open -a "$PWD/build/internal-0.1.10/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
+```
+
+在没有 Qt 的 Mac 上测试时，需要复制完整的独立 `.app`，保留包内框架、插件、资源及符号链接。内测包携带 Qt、OCCT 等非系统依赖，目标机无需另装 Qt、OCCT 或 Homebrew。不要只取 `Contents/MacOS/EasyViewer`。直接编译出的 `build/dev` 和 `build/release` 应用依赖开发机库。当前独立包仅限 Apple Silicon、macOS 26.0 起，使用本机临时签名，未公证，第二台 Mac 未测。
+
+在工程根目录运行。验证脚本只读测试输入，构建写入 build，日志和数值报告写入 work/local。首次配置前可先运行 `bash tools/doctor_macos.sh`。
+
+```sh
+bash tools/verify_macos.sh dev
+open "$PWD/build/dev/EasyViewer.app"
+```
+
+需要登录桌面的真实窗口回归时运行 `bash tools/verify_macos.sh dev --gui`。它会打开和关闭多个测试窗口，并在本地保存合成样件的视口帧。无图形会话时省略 --gui。将 dev 换成 release 可单独构建优化版。已有其他位置的 Qt 与 OCCT 时，先分别指定 QTDIR、OCCT_ROOT 安装前缀。
+
+手动执行各步的命令如下。
+
+```sh
+cmake --preset dev -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix opencascade)"
+cmake --build --preset dev
+ctest --preset dev
+./build/dev/rcv_probe --fixtures fixtures --through M7 --out build/dev/M7.json
+python3 tools/check.py --report build/dev/M7.json --through M7
+open -a "$PWD/build/dev/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
+```
+
+## 一次打开多份模型
+
+按 ⌘O 多选文件，或把本地文件一起拖到三维视口。同一进程为每份模型保留独立窗口，可用「窗口」菜单切换或并排比较。下面的命令可将多份文件交给同一个应用。仅在刻意测试新进程时才加 `-n`。
+
+```sh
+open -a "$PWD/build/internal-0.1.10/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD/fixtures/F03_inch.step"
+```
+
+应用在后台逐份读取，底栏显示进度。旧模型仍可旋转、选择和测量。读取期间暂停截图、GLB 导出、重载和更改 X_T 单位。STL 逐份确认单位，X_T 默认按米载入。将大型装配交给视口显示时，界面可能短暂停顿。
+
+读取前检查文件大小、格式和 macOS 可用内存，显示前按展开后的几何和实例数复查。估算无法保证峰值用量。内存不足或文件损坏时会跳过该文件，点击底部「未打开」查看原因。Esc 或「取消」撤回当前及等待中的读取，已打开的窗口不受影响。「文件 → 重新载入当前模型」只替换指定窗口。
+
+## 打开 X_T
+
+用 ⌘O 选择本地 .x_t 文件。按 Parasolid 米制约定直接读取，内部长度和测量结果使用毫米。若已知尺寸不符，点击右下「源单位 m…」或「文件 → 更改 X_T 源单位…」，选择米、毫米或英寸。修改会在此窗口从原文件重读，请先保存要保留的标注截图。取消或读入失败时保留旧模型。「重新载入」沿用此窗口的单位，独立打开另一份时恢复默认米。当前支持 SCH_*_30000_13006 的特定文本布局和刚性实例，上限 128 MiB。片体可单独选择、隐藏和透明。树上「部分还原」的项目可能只显示边界或近似曲面。通过右下提示查看数量。仅可量测核验过的几何。边界近似但保留原始平面的面仍可测无限平面的垂距与夹角，不能用作有限面的最小距离输入。部分还原时停用整模精确包围盒和剖切，可改用显示估算。
+
+自动测试使用合成数据。要在本机复测已获准使用的文件，可先将本机路径放入环境变量 RCV_XT_FILE。两项测试都按米读取。第一项做几何和 GLB 回读，第二项在原生窗口操作选择与两点测量。测试只报告汇总值，临时 GLB 随测试结束删除。
+
+```sh
+./build/release/rcv_xt_import_tests "$RCV_XT_FILE"
+./build/release/rcv_gui_tests xtImport
+```
+
+对于具有两条向世界 −X 伸出、沿 Z 分开的圆弧轮廓的样件，可再运行下列检查。测试从曲线求出极点，在俯视图逐一悬停并单击，比较工具输出与两个候选点的空间距离，不保存外部模型截图。
+
+```sh
+RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contours
+```
+
+## 世界包围盒
+
+按 M，选「世界包围盒」。它给出沿模型世界 X、Y、Z 轴的三个跨度，单位为毫米。视口会显示外框，旋转视图不改变数值。点「详情与标注」查看最小点、最大点及来源。
+
+- 关闭剖切，确认单位有效。在视口或左侧装配树选零件，按住 ⌘ 加选。也可先选好再按 M 切换到包围盒。多选计算所有所选件的共同外框。
+- 完整 CAD 在没有选择时计算整模，包含隐藏件。也可直接选「整份模型（含隐藏件）」。STL 和完整 GLB 只提供网格近似值。
+- 标有「局部测量」的模型仅支持完整零件的精确包围盒。所选范围有缺面、近似面或模型不完整且选中全部时，切到「显示估算（所选或可见）」。选中时只估算所选可见件，点空白取消选择后估算全部可见件。隐藏件、缺面及独立点线不计入显示三角网格范围。界面用 ≈、视口用 ~ 标记。不能用估算值判断精确净空。
+- 单位不明、仅预览的文件或估算范围没有可用三角面时无法读数。
+
+## 曲面辅助几何
+
+- 按 M，展开「辅助几何」工具栏，直接点击五个新建按钮之一。窄窗口会换行。在完整可见的 CAD 面上添加曲面点 P、切平面 F、法线 L 或圆柱 / 圆锥轴线 L。添加切线请点曲边。青色预览，单击确认，Esc 取消。切平面小网格与辅助线只表示方向。
+- 可先选一个点再建辅助线或切平面。在「已有」列表选择编号，点击「用于测量」、删除或清空。选中曲面点可直接按「过点建切平面」或「过点建法线」。视图改变不影响已建几何。离开测量暂时隐藏，重新载入或关闭清空。
+- 点至直线和点至平面按无限延伸计算。要量到指定位置，先在曲面上建立辅助点，使用「两点距离」选取该点和另一个端点。原始曲面缺失或裁剪仅近似的面、纯网格不能代替完整 CAD 面。
+- 复测用 `./build/release/rcv_gui_tests constructionTools curveSnaps:mount midpointSnap` 和 `./build/release/rcv_occlusion_tests`。几何回归用 `ctest --preset release -R '^(measure|measure_panel)$'`。
+
+## 圆心与叉尖
+
+- 两点距离可分别指定 A、B 的取点方式。默认「自动」。先捕捉就近的可见顶点、直线段中点或曲线极点，点圆边其他位置取圆心。光标底栏可核对候选。选完 A 可手动换取点方式选 B。直径和半径随 A、B 分别标注。
+- 圆心到面用「点至平面 → 取点 → 圆心」。先点圆边，随后点平面。测量取无限延伸平面的垂距。
+- 俯视图量叉尖，按 M 后可直接靠近弧顶。有歧义时选「两点距离 → 取点 → 曲线极点」。移到圆弧最靠前处，等菱形出现再点。圆与椭圆按模型的 X、Y、Z 轴求极值，旋转视图不改变位置。弧段端点用「顶点 / 中点」选择。遮挡时可先回普通选择，隐藏遮挡件或将它设为透明。
+
+## 先试安装板
+
+1. 空启动时显示带方向色的 40 × 30 × 20 mm 测试块。中键拖动旋转，右键拖动平移，滚轮围绕指针缩放。触控板双指平移、捏合缩放，保留 ⌥ 左键旋转和 ⇧⌥ 左键平移。F 适应窗口。右下为 XYZ，帮助菜单可查看视口像素和倍率。
+2. 用 ⌘O 打开 fixtures/F01_mount.step，或直接拖入。选「前视」（⌘1，从 +Z 观察），点顶部直尺或按 M，在「两点距离」下将「取点」设为「圆心」，依次点左、右上圆边。应得到 80.00 mm。若点错可后退或按 Esc。点「固定」后可继续测同一对边的最小距离，应为 73.50 mm。
+3. 固定值只留在当前会话里。隐藏关联零件会暂时隐藏标注。⌘⇧P 以当前视口的物理分辨率保存 PNG，包含可见标注、剖切和临时透明。顶部「详情与标注」可核对和删除固定值。重新载入或关窗时按提示可先截图。
+4. 换到 F02_platform.stp，左树可搜索、隔离和恢复。按 S 开启单个剖切面，选 XY，输入 12 mm，切换「翻转」看两侧。剖面无盖板。剖切时暂停新增几何拾取，再按 S 恢复。用「最小距离」选两个实体应为 15 mm。
+5. 换到 F03_inch.step，状态栏应为 50.80 × 25.40 × 12.70 mm。再开 F08_invalid.stp，检查失败提示以及保留下来的 F03 是否能继续旋转。正在加载时可取消，不能中断的 OCCT 读入会等安全返回，关窗也可能需要等待。
+
+## 复核鼠标、面与中点
+
+- 前视安装板，将指针放在孔口，滚轮上下滚动时孔口应停在指针下方。右键拖动只改变位置，中键拖动改变朝向。触控板双指滚动默认平移，可在「视图」菜单勾选「双指滚动用于缩放」。
+- 普通选择点击一个实体，右键单击「隐藏」并核对左树取消勾选。重新勾选，选中后右键设为「透明」，再选中并取消透明。按 M 确认默认「两点距离」，切换至「平面夹角」，确认悬停整面青色。分别在前、后视图点选板的两侧，确认 A 蓝、B 橙且孔洞未填。交换 A/B 后角度保持 0°。
+- 退出测量，再按 M，前视时移到安装板上边中间，底栏应显示线段中点和坐标 (60.00, 60.00, 8.00) mm，空心三角形与顶点的圆圈十字不同。用「两点距离」选上下两条长边中点，得到 60.00 mm。改用「点至平面」选前侧长边中点，切到后视再点背面，得到 8.00 mm。
+- 自动复测可运行 `./build/release/rcv_gui_tests mouseNavigation selectionMenu multiBodySelection faceHighlight midpointSnap curveSnaps:mount constructionTools xtUnits largeNavigation`，另运行 `./build/release/rcv_occlusion_tests` 核对遮挡、透明透选与孔洞。这些用例使用合成输入事件，实体设备需另行操作验证。
+
+⌘⇧E 可从已读入的 STEP、X_T、IGES、STL 和 GLB 另存 GLB，含隐藏件和独立点线。部分模型需明确确认，导出会写入缺失标记，不会补齐缺件。无法可靠表示的几何会提示错误。请勿用任一已打开的输入文件作为输出目标。
+
+## 方向与大装配复测
+
+⌘1 至 ⌘7 依次切换前视、后视、左视、右视、俯视、底视、等轴测。核对前视的 X 向右、Y 向上和俯视的 −Z 向上。窄窗可展开「视图方向」查看全部图示。
+
+原生验收可单独运行 `./build/release/rcv_gui_tests orientationControls largeNavigation`。在本机设置 STEP_FILE 为获准使用的文件路径后，运行 `./build/release/rcv_bench --model "$STEP_FILE" --repeat`。匿名报告包含首次打开、表面拾取、静止 1.3 秒重绘次数、连续旋转 30 秒、同窗重开 5 次及再次拾取。文件未变化时复用一份内存快照，重启应用后重新转换。保持视口大小和供电条件一致，测试时勿拖动窗口。
+
+## Release 与内测副本
+
+在登录桌面的 Mac 上，性能入口会在本地按顺序打开合成文件，使用真实视口连续旋转至少 30 秒，并在独立窗口交替开关 20 轮。可另加 `--isolate` 对比同窗口换模与新建窗口，或 `--cycles-only` 只测关窗。打包步骤在新的暂存目录工作，不覆盖已有副本。每次重做请换个未使用的目录名。
+
+```sh
+bash tools/verify_macos.sh release --gui
+./build/release/rcv_bench fixtures
+bash tools/package_macos.sh build/local-review --document release/README_使用说明.md --document release/CHANGELOG.md --document release/验收摘要.md
+python3 tools/audit_bundle.py build/local-review/EasyViewer.app
+(cd build/local-review && shasum -a 256 -c SHA256SUMS)
+open "$PWD/build/local-review/EasyViewer.app"
+```
+
+原生测试入口是 `./build/release/rcv_gui_tests`，可按需指定 mouseNavigation、nativeView、orientationControls、measureToolbar、multipleFiles、memoryGuard、transactions、slowOpen、assembly、largeNavigation、faceHighlight、partialMeasurement、midpointSnap、measurement、review、section、exchange、closeWindows。部署脚本按这台 Mac 的 Homebrew 布局工作，处理副本的动态库、资源、查看器声明、许可清单及本机 ad hoc 签名。图标直接使用提供的 Cube 10 Loupe ICNS。SVG 一并保存在 resources/macos 下。用 `cmake --build --preset dev --target inspect_icon` 可将各分辨率解到 build/dev 检查。应用标识与旧文件兼容性见 [EasyViewer 更名记录](docs/10-easyviewer-rename.md)。
+
+单独复核局部测量与标注可运行 `./build/release/rcv_gui_tests partialMeasurement measurement`。前者从合成安装板生成缺少一条边曲线的临时副本，点选完好孔边测量。后者在等轴测视图中检查 ΔX 红、ΔY 绿、ΔZ 蓝，核对 D、交换 A/B 及小数位。选点后即可看到线条和读数，点击「固定」可在下一轮测量时保留。
+
+本机只保留最新验证通过的内测包及同版本的 `dev`、`release` 构建。每次核验新包版本、签名及 SHA256SUMS 后，逐项确认 `build/` 中的旧编译目录、旧内测包及多余的暂存副本，用 `/usr/bin/trash` 将它们移至废纸篓。保留原始输入、验收基线、测试代码、当前验证记录和源文档。旧测试过程文件按需清理。
+
+## 数据边界
+
+只在本机处理模型。STEP 首轮接受有明确长度单位、自包含且具有原始几何的文件，外链、单位不明或只有三角面的 STEP 会被拒绝。所有计算采用毫米和原始右手坐标。标准相机以 +Y 向上，选取装配实例时采用其世界位置。点到平面和夹角依据无限平面，实体间隙和圆边最小距使用有限几何。外形尺寸按世界轴向计算，整模范围包含隐藏件。
+
+使用测试数据和获准的本地副本。不要把真实供应商模型、标注截图或含个人路径的构建日志发到仓库。当前构建仅供本机内测，未完成 Developer ID 签名、公证及第二台 Mac 验收。
