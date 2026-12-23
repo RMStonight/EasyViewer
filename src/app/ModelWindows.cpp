@@ -1,4 +1,5 @@
 #include "app/ModelWindows.h"
+#include "core/LocalPath.h"
 #include "app/MainWindow.h"
 #include "app/MeasurePanel.h"
 #include "cad/Import.h"
@@ -24,7 +25,7 @@ OpenQueue::Loader checked(OpenQueue::Loader load, MemoryReader memory) {
     return [load = std::move(load), memory = std::move(memory)](
                const QString& path, quint64 id, const auto& stop, const auto& report) -> ImportResult {
         const QFileInfo file(path);
-        if (!file.isFile() || !file.isReadable())
+        if (!isLocalPath(path) || !file.isFile() || !file.isReadable())
             return {{}, "无法读取文件，请检查本地路径与权限。", false, ImportError::InvalidInput};
         const auto error = checkImportBudget(memory(), file.suffix(), file.size());
         if (!error.isEmpty()) return {{}, error, false, ImportError::ResourceLimit};

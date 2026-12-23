@@ -22,14 +22,17 @@ int main() try {
     require(!checkImportBudget({free.physical, free.available, free.physical}, "stp", 12).isEmpty(),
             "high process footprint");
     require(!checkImportBudget({}, "stp", 12).isEmpty(), "unknown memory");
+    require(!checkImportBudget({free.physical, 0, free.footprint}, "stp", 1).isEmpty(),
+            "no available RAM or commit");
+    require(!checkDisplayBudget({}, 1, 1, 1).isEmpty(), "lost memory sample before display");
     require(!checkImportBudget(free, "step", std::numeric_limits<qint64>::max()).isEmpty(), "huge input");
     require(checkDisplayBudget(free, 4000000, 70000, 600).isEmpty(), "normal display");
     require(!checkDisplayBudget(loaded, 4000000, 70000, 600).isEmpty(), "expanded assembly");
     require(!checkDisplayBudget(free, 5, std::numeric_limits<qint64>::max(), 1).isEmpty(), "huge expansion");
     const auto actual = systemMemory();
     require(actual.physical && actual.available <= actual.physical && actual.footprint,
-            "macOS memory sampling failed");
-    std::cout << "macOS memory (MiB) physical " << actual.physical/MiB << " available "
+            "system memory sampling failed");
+    std::cout << "memory (MiB) physical " << actual.physical/MiB << " available "
               << actual.available/MiB << " footprint " << actual.footprint/MiB << '\n';
     return 0;
 } catch (const std::exception& e) {

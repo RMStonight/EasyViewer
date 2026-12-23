@@ -4,14 +4,15 @@
 
 ## 模块与构建目标
 
-建议在当前目录创建 CMakeLists.txt、CMakePresets.json、cmake/、src/、tests/、resources/。以下目标名同时用于开发计划和自动化命令。
+根目录 CMake 按系统选择原生窗口与内存实现。macOS 使用 Objective-C++ 和 AppKit。Windows 11 x64 走 MSVC 和 Win32，编译与实机验收见 [11 章](11-windows.md)。两者共用 `src/platform/NativeView.h` 接口，主线程将 Qt 原生窗口交给 OCCT，按实际绘制像素做投影和拾取。
 
 | 目录 / 目标 | 责任和关键对象 | 允许的依赖 |
 |---|---|---|
 | src/core · rcv_core | 公共 ID、单位、诊断、工具模式、测量结果与可见性状态 | 标准库，必要时 QtCore；无 QWidget |
 | src/cad · rcv_cad | ImportService、DocumentStore、XdeWalker、GeometryResolver、MeasureService、GlbWriter | core、OCCT 数据交换和几何计算 |
 | src/view · rcv_view | ViewportHost、SceneRegistry、PickController、Camera、ClipController、标注投影 | core、cad 提供的只读几何接口、Qt Gui/Widgets、OCCT AIS/V3d |
-| src/platform/macos | NSView 桥、Finder 打开、应用资源路径 | Qt + 最小 Objective-C++；纳入 view 或 app |
+| src/platform/macos | NSView、Retina 像素尺寸、系统及进程内存采样 | AppKit、Cocoa_Window、Mach |
+| src/platform/windows | HWND 客户区、原生 OpenGL 窗口、可用物理与提交内存、进程私有提交量 | Win32、WNT_Window、PSAPI |
 | src/app · EasyViewer | 主窗口、文档切换、命令和操作状态、设置、错误呈现 | core、cad、view、Qt Widgets |
 | tests/ · rcv_tests / rcv_probe | CTest 单元和文件集成测试；无界面数值报告入口 | 生产 core 和 cad，测试程序不链接主窗口 |
 

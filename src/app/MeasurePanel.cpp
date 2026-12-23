@@ -81,7 +81,7 @@ public:
         add(Mode::Minimum, tr("最小距离"), tr("选择两条边、两个面、边和面或两个实体，测量最短距离"));
         add(Mode::EdgeLength, tr("直边长度"), tr("选择一条直边，测量两端之间的长度"));
         add(Mode::PlaneAngle, tr("平面夹角"), tr("选择两个平面，测量 0° 至 90° 的小夹角"));
-        add(Mode::Bounds, tr("世界包围盒"), tr("按模型 X、Y、Z 轴测量跨度。点击视口或左树选件，⌘ 加选。部分还原时可切换为显示估算"));
+        add(Mode::Bounds, tr("世界包围盒"), tr("按模型 X、Y、Z 轴测量跨度。点击视口或左树选件，%1 加选。部分还原时可切换为显示估算").arg(multiSelectKey));
         // Accessibility actions may change the checked tool without a click.
         connect(group, &QButtonGroup::idToggled, this, [this](int index, bool checked) {
             if (checked) combo_->setCurrentIndex(index);
@@ -390,7 +390,7 @@ void MeasurePanel::setDocument(DocumentPtr doc) {
         scope_->setItemText(0, local ? tr("仅所选完整零件") : tr("所选零件（未选时全模型）"));
         scope_->setItemText(1, local ? tr("显示估算（所选或可见）") : tr("整份模型（含隐藏件）"));
         scope_->setToolTip(local ? tr("显示估算仅使用可见零件的三角网格。有选择时只估算所选件。")
-                                : tr("未选时包含隐藏件。可在视口或左树点选，⌘ 加选。"));
+                                : tr("未选时包含隐藏件。可在视口或左树点选，%1 加选。").arg(multiSelectKey));
     }
     updateBounds();
 }
@@ -944,7 +944,7 @@ void MeasurePanel::render() {
     if (mode() == Mode::Bounds) {
         const bool all = (!displayEstimate() && scope_->currentIndex() == 1) || selection_.isEmpty();
         prompt = all && displayEstimate() ? tr("全部可见零件，忽略缺面")
-            : all && document_ && !document_->complete ? tr("点击视口或左树，⌘ 加选")
+            : all && document_ && !document_->complete ? tr("点击视口或左树，%1 加选").arg(multiSelectKey)
             : all ? tr("整份模型，包含隐藏件") : tr("所选 %1 件").arg(selection_.size());
         if (!all && selection_.size() == 1 && result_.ok()) objects << path(*selection_.begin());
         else objects << prompt;

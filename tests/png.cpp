@@ -1,4 +1,5 @@
 #include "app/PngExport.h"
+#include "ExportChecks.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -47,11 +48,17 @@ void run(const QDir& dir) {
     require(!rcv::savePng(png, {}, true).isEmpty(), "null frame");
     require(bytes(png) == original, "prior output changed on refusal");
 
+#ifdef Q_OS_WIN
+    export_checks::checkLocked(png, [&] { return rcv::savePng(png, replacement, true); });
+    require(bytes(png) == original && entries(dir).size() == 1, "locked PNG changed");
+    require(rcv::savePng(png, replacement, true).isEmpty(), "replace unlocked PNG");
+#else
     // A reader already holding the old file must never observe a partial rewrite.
     QFile previous(png);
     require(previous.open(QIODevice::ReadOnly), "open previous version");
     require(rcv::savePng(png, replacement, true).isEmpty(), "confirmed replacement");
     require(previous.readAll() == original, "replacement was not atomic");
+#endif
     require(QImage(png).convertToFormat(replacement.format()) == replacement, "new image content");
     require(entries(dir).size() == 1, "temporary file after replacement");
     const auto stored = bytes(png);
@@ -69,23 +76,27 @@ void run(const QDir& dir) {
             && source.write(data) == data.size(), "prepare synthetic input");
     source.close();
     const auto link = dir.filePath("link.png");
-    require(QFile::link(model, link), "create symlink");
+    const bool hasLink = export_checks::makeSymlink(model, link);
     const auto missing = dir.filePath("missing.step");
     const auto dangling = dir.filePath("dangling.png");
-    require(QFile::link(missing, dangling), "create dangling symlink");
+    const bool hasDangling = export_checks::makeSymlink(missing, dangling);
     const auto folder = dir.filePath("folder.png");
     require(dir.mkdir("folder.png"), "create directory");
 
     const auto before = entries(dir);
-    for (const auto& path : {model, link, dangling, folder, dir.filePath("noext"),
-                            dir.filePath("absent/sub.png"), model + QChar::Null + ".png",
-                            dir.filePath(QString(300, 'x') + ".png")}) {
+    QStringList invalid{model, folder, dir.filePath("noext"), dir.filePath("absent/sub.png"),
+                        model + QChar::Null + ".png", dir.filePath(QString(300, 'x') + ".png")};
+    if (hasLink) invalid << link;
+    if (hasDangling) invalid << dangling;
+    for (const auto& path : invalid) {
         require(!rcv::savePng(path, frame, true).isEmpty(), "unsafe or invalid destination accepted");
         require(entries(dir) == before, "temporary output left after failure");
     }
-    require(bytes(model) == data && QFileInfo(link).isSymLink() && QFileInfo(dangling).isSymLink()
+    require(bytes(model) == data && (!hasLink || QFileInfo(link).isSymLink())
+            && (!hasDangling || QFileInfo(dangling).isSymLink())
             && !QFileInfo::exists(missing) && QFileInfo(folder).isDir(), "source protection");
 
+#ifndef Q_OS_WIN
     const auto locked = dir.filePath("locked");
     require(dir.mkdir("locked"), "create read-only test folder");
     const auto perms = QFile::permissions(locked);
@@ -94,6 +105,7 @@ void run(const QDir& dir) {
     const auto error = rcv::savePng(QDir(locked).filePath("shot.png"), frame, false);
     require(QFile::setPermissions(locked, perms), "restore test folder permissions");
     require(!error.isEmpty() && entries(QDir(locked)).isEmpty(), "read-only output failure");
+#endif
 }
 
 } // namespace

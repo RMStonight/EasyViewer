@@ -25,6 +25,26 @@ build.ninja
 *.exe
 *.dmg
 *.pkg
+*.lib
+*.exp
+*.ilk
+*.tlog
+*.idb
+*.ipch
+*.suo
+*.VC.db
+*.vcxproj.user
+*.msi
+Thumbs.db
+Desktop.ini
+
+# Icon studies: keep vector sources and exporters, not generated previews.
+# The application's actual resources and docs/images remain tracked.
+/design/*/ICNS/
+/design/*/PNG/
+/design/*/*.png
+/design/*/exported/
+/design/*/iconsets/
 
 # Local experiments, exported data and test evidence. Keep the test sources.
 /local-data/

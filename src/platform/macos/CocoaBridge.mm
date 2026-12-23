@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#include "platform/macos/CocoaBridge.h"
+#include "platform/NativeView.h"
 #include <Cocoa_Window.hxx>
 #include <cmath>
 

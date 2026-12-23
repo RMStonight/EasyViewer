@@ -1,4 +1,5 @@
 #include "cad/GlbExport.h"
+#include "core/LocalPath.h"
 #include "cad/StepImport.h"
 
 #include <QDir>
@@ -428,8 +429,8 @@ QString exportGlb(const Document& doc, const QString& path, bool overwrite) try 
         return "不支持从此类型的模型导出 GLB。";
     if (doc.internalUnit != "mm" || doc.sourceUnit.trimmed().isEmpty())
         return "长度单位未确认，已停用 GLB 导出。";
-    if (path.contains(QChar::Null) || !path.endsWith(".glb", Qt::CaseInsensitive))
-        return "请选择扩展名为 .glb 的文件。";
+    if (!isLocalPath(path) || !path.endsWith(".glb", Qt::CaseInsensitive))
+        return "请选择扩展名为 .glb 的本地文件。";
     QFileInfo target(path);
     if (target.isSymLink() || target.isAlias() || (target.exists() && !target.isFile()))
         return "不能写入目录、链接或别名，请选择普通 GLB 文件。";

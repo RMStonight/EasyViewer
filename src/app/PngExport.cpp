@@ -1,4 +1,5 @@
 #include "app/PngExport.h"
+#include "core/LocalPath.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -12,8 +13,8 @@ namespace rcv {
 QString savePng(const QString& path, const QImage& frame, bool overwrite) try {
     if (frame.isNull())
         return "未能获取视口图像，请在模型显示后重试。";
-    if (path.contains(QChar::Null) || !path.endsWith(".png", Qt::CaseInsensitive))
-        return "请选择扩展名为 .png 的文件。";
+    if (!isLocalPath(path) || !path.endsWith(".png", Qt::CaseInsensitive))
+        return "请选择扩展名为 .png 的本地文件。";
 
     QFileInfo target(path);
     if (target.isSymLink() || target.isAlias() || (target.exists() && !target.isFile()))

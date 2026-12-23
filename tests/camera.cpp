@@ -59,7 +59,8 @@ void testCoordinates() {
           == std::pair{-1, -1}, "non-finite input");
 
     const PixelMap maps[] = {{800, 600, 800, 600}, {800, 600, 1600, 1200},
-                             {801, 603, 1202, 905}, nonUniform};
+                             {801, 603, 1001, 754}, {801, 603, 1202, 905},
+                             {801, 603, 1402, 1055}, nonUniform};
     for (const auto& map : maps) {
         const int w = map.pixelWidth;
         const int h = map.pixelHeight;

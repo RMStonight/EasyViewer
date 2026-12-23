@@ -1,4 +1,5 @@
 #include "cad/GlbExport.h"
+#include "ExportChecks.h"
 #include "cad/GlbImport.h"
 #include "cad/Measure.h"
 #include "cad/OtherImport.h"
@@ -165,20 +166,20 @@ void meshExports(const QDir& fixtures, const QString& input, const QString& outp
 
     // Import bakes even very distant translations into world coordinates.
     // Storing those directly in float32 would collapse this narrow surface.
-    Document far;
-    far.sourceUnit = "mm";
-    far.nodes.resize(1);
-    auto& leaf = far.nodes.first();
+    Document distantDoc;
+    distantDoc.sourceUnit = "mm";
+    distantDoc.nodes.resize(1);
+    auto& leaf = distantDoc.nodes.first();
     gp_Trsf shift;
     shift.SetTranslation(gp_Vec(1.e9, -2.e9, 3.e9));
     leaf.localToParent = leaf.localToWorld = TopLoc_Location(shift);
     leaf.shape = rectangle(0., .003).Moved(leaf.localToWorld);
-    far.bounds = {{1.e9, -2.e9, 3.e9}, {1.e9 + .003, -2.e9 + 7., 3.e9}};
-    save(far, output, true);
-    const auto distant = roundTrip(far, output);
+    distantDoc.bounds = {{1.e9, -2.e9, 3.e9}, {1.e9 + .003, -2.e9 + 7., 3.e9}};
+    save(distantDoc, output, true);
+    const auto distant = roundTrip(distantDoc, output);
     save(*distant, output, true);
     const auto restored = roundTrip(*distant, output);
-    require(std::abs(restored->bounds.span(0) - far.bounds.span(0)) < 1.e-6, "distant mesh collapsed");
+    require(std::abs(restored->bounds.span(0) - distantDoc.bounds.span(0)) < 1.e-6, "distant mesh collapsed");
 }
 
 void partialExport(const QDir& fixtures, const QDir& dir) {
@@ -332,19 +333,25 @@ void failureCases(const QDir& dir, const Document& source, const QString& path) 
             "create temporary input");
     input.close();
     const auto link = dir.filePath("alias.glb");
-    require(QFile::link(sourcePath, link) && dir.mkdir("folder.glb") && dir.mkdir("locked"),
+    const bool hasLink = export_checks::makeSymlink(sourcePath, link);
+    require(dir.mkdir("folder.glb") && dir.mkdir("locked"),
             "create invalid destinations");
     const auto entries = [&] {
         return dir.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     };
     const auto before = entries();
-    for (const auto& bad : {sourcePath, link, dir.filePath("folder.glb"), dir.filePath("no/parent.glb"),
-                            sourcePath + QChar::Null + ".glb", dir.filePath(QString(300, 'x') + ".glb")})
+    QStringList invalidPaths{sourcePath, dir.filePath("folder.glb"), dir.filePath("no/parent.glb"),
+                            sourcePath + QChar::Null + ".glb", dir.filePath(QString(300, 'x') + ".glb")};
+    if (hasLink) invalidPaths << link;
+    for (const auto& bad : invalidPaths)
         require(!exportGlb(source, bad, true).isEmpty(), "unsafe output accepted");
-    require(bytes(sourcePath) == "source" && QFileInfo(link).isSymLink(), "damaged source");
+    require(bytes(sourcePath) == "source" && (!hasLink || QFileInfo(link).isSymLink()), "damaged source");
     require(!exportGlb(source, path, false).isEmpty(), "overwrite without confirmation");
     for (const auto& locked : {path, dir.filePath("locked")}) {
         const bool folder = QFileInfo(locked).isDir();
+#ifdef Q_OS_WIN
+        if (folder) continue; // replaced by the sharing violation test below
+#endif
         const auto permissions = QFile::permissions(locked);
         require(QFile::setPermissions(locked, folder ? QFile::ReadOwner | QFile::ExeOwner
                                                      : QFile::ReadOwner), "set read-only");
@@ -400,10 +407,16 @@ void run(const QDir& fixtures, const QString& output) {
     Document colored = *platform;
     colored.nodes.back().subshapeColors.append({face, Quantity_Color(Quantity_NOC_RED)});
     const auto original = bytes(test);
+#ifdef Q_OS_WIN
+    export_checks::checkLocked(test, [&] { return exportGlb(colored, test, true); });
+    require(bytes(test) == original, "locked GLB changed");
+    save(colored, test, true);
+#else
     QFile previous(test);
     require(previous.open(QIODevice::ReadOnly), "old version");
     save(colored, test, true);
     require(previous.readAll() == original, "replacement not atomic");
+#endif
     require(metadata(test)["meshes"].toArray().size() == 3, "lost face material override");
     roundTrip(colored, test);
 

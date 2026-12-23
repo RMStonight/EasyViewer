@@ -3,7 +3,7 @@
 #include "view/PinLayer.h"
 #include "cad/Pinned.h"
 #include "cad/StepImport.h"
-#include "platform/macos/CocoaBridge.h"
+#include "platform/NativeView.h"
 
 #include "cad/Measure.h"
 #include "cad/CurveExtrema.h"
@@ -44,6 +44,12 @@
 
 namespace rcv {
 namespace {
+#ifdef Q_OS_WIN
+// Give WGL a dedicated device context for the lifetime of the Qt child.
+constexpr Qt::WindowFlags viewFlags = Qt::MSWindowsOwnDC;
+#else
+constexpr Qt::WindowFlags viewFlags{};
+#endif
 using Object = Handle(AIS_Shape);
 using Lines = QVector<Handle(Prs3d_LineAspect)>;
 constexpr float faceHighlightTransparency = .22f;
@@ -174,8 +180,10 @@ struct Viewport::Scene {
     void init(const Handle(Aspect_Window)& surface) {
         window = surface;
         driver = new ViewDriver;
+#ifdef Q_OS_MACOS
         // The Qt child already owns a native double-buffered Cocoa surface.
         driver->ChangeOptions().useSystemBuffer = true;
+#endif
         viewer = new V3d_Viewer(driver);
         // A single axial headlight gives identical brightness to three
         // orthogonal faces in isometric view. Offset the key light instead.
@@ -393,7 +401,7 @@ struct Viewport::Scene {
     }
 };
 
-Viewport::Viewport(QWidget* parent) : QWidget(parent) {
+Viewport::Viewport(QWidget* parent) : QWidget(parent, viewFlags) {
     setAttribute(Qt::WA_NativeWindow);
     setAttribute(Qt::WA_PaintOnScreen);
     setAttribute(Qt::WA_NoSystemBackground);
@@ -454,6 +462,11 @@ void Viewport::render() {
     if (stopped_ || !isVisible() || size().isEmpty() || !internalWinId()) return;
     try {
         if (bound_ != internalWinId()) unbind();
+#ifdef Q_OS_WIN
+        // A restored or DPI-changing HWND may temporarily have no client area.
+        // WNT_Window::Ratio divides by the client height during a resize.
+        if (window()->isMinimized() || backingSize(internalWinId()).isEmpty()) return;
+#endif
         bool fresh = !scene_;
         if (fresh) {
             auto surface = wrapView(internalWinId());
@@ -1047,6 +1060,16 @@ void Viewport::wheelEvent(QWheelEvent* e) {
     // gesture phase on this event, since devices can share a pointing ID.
     const auto pixels = e->pixelDelta();
     const int angle = e->angleDelta().y();
+#ifdef Q_OS_WIN
+    // Windows sends angle-only WM_MOUSEHWHEEL (including Alt+wheel).
+    // Use half a logical pixel per unit, as for a 60 px / 120 unit vertical step.
+    if (!angle && pixels.isNull() && e->angleDelta().x()) {
+        beginNavigation(true);
+        pan({e->angleDelta().x() / 2., 0.});
+        e->accept();
+        return;
+    }
+#endif
     const bool gesture = e->phase() != Qt::NoScrollPhase
         && (!pixels.isNull() || e->source() == Qt::MouseEventSynthesizedBySystem);
     if (!scrollZoom_ && (gesture || (!angle && !pixels.y()))) {

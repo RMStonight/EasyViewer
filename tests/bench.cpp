@@ -1,6 +1,15 @@
-// Native macOS benchmark. Each complete stdout line is a JSON record.
-#include "app/MainWindow.h"
+// Native benchmark. Each complete stdout line is a JSON record.
+#ifdef _WIN32
+// OCCT excludes parts of Win32 if it includes windows.h first.
+#include <windows.h>
+#include <psapi.h>
+#else
 #include "CocoaBenchPool.h"
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#include <sys/sysctl.h>
+#endif
+#include "app/MainWindow.h"
 #include "cad/Demo.h"
 #include "cad/GlbExport.h"
 #include "cad/StepImport.h"
@@ -25,9 +34,6 @@
 #include <Standard_Version.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
-#include <mach/mach.h>
-#include <malloc/malloc.h>
-#include <sys/sysctl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +53,27 @@ void require(bool ok, const char* reason) {
 
 double ms(qint64 ns) { return double(ns) / 1e6; }
 
+#ifdef Q_OS_WIN
+constexpr auto nativePlatform = "windows";
+
+PROCESS_MEMORY_COUNTERS_EX memoryCounters() {
+    PROCESS_MEMORY_COUNTERS_EX stats{};
+    stats.cb = sizeof(stats);
+    require(GetProcessMemoryInfo(GetCurrentProcess(),
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&stats), stats.cb), "memory counters unavailable");
+    return stats;
+}
+
+qint64 residentBytes() { return qint64(memoryCounters().WorkingSetSize); }
+
+void recordMemory(QJsonObject& row, bool closed = false) {
+    // Windows private commit is not a malloc heap statistic.
+    const auto stats = memoryCounters();
+    row[closed ? "privateAfterCloseBytes" : "privateBytes"] = qint64(stats.PrivateUsage);
+    row[closed ? "rssAfterCloseBytes" : "rssBytes"] = qint64(stats.WorkingSetSize);
+}
+#else
+constexpr auto nativePlatform = "cocoa";
 qint64 residentBytes() {
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
@@ -63,11 +90,29 @@ QJsonObject heapStats() {
             {"blocks", qint64(stats.blocks_in_use)}};
 }
 
+void recordMemory(QJsonObject& row, bool closed = false) {
+    row[closed ? "mallocAfterClose" : "malloc"] = heapStats();
+    row[closed ? "rssAfterCloseBytes" : "rssBytes"] = residentBytes();
+}
+#endif
+
 QJsonObject machine() {
+#ifdef Q_OS_WIN
+    MEMORYSTATUSEX stats{};
+    stats.dwLength = sizeof(stats);
+    const bool ramKnown = GlobalMemoryStatusEx(&stats);
+    const auto memory = stats.ullTotalPhys;
+    const auto chip = qEnvironmentVariable("PROCESSOR_IDENTIFIER", "unknown");
+    SYSTEM_POWER_STATUS power{};
+    QString supply = "unknown";
+    if (GetSystemPowerStatus(&power) && power.ACLineStatus <= 1)
+        supply = power.ACLineStatus ? "AC" : "battery";
+#else
     char cpu[256]{};
     quint64 memory = 0;
     size_t n = sizeof cpu;
     const bool cpuKnown = sysctlbyname("machdep.cpu.brand_string", cpu, &n, nullptr, 0) == 0;
+    const auto chip = cpuKnown ? QString::fromUtf8(cpu) : QStringLiteral("unknown");
     n = sizeof memory;
     const bool ramKnown = sysctlbyname("hw.memsize", &memory, &n, nullptr, 0) == 0;
     QProcess power;
@@ -78,6 +123,7 @@ QJsonObject machine() {
         if (source.contains("AC Power")) supply = "AC";
         else if (source.contains("Battery Power")) supply = "battery";
     }
+#endif
 #ifdef RCV_BUILD_ID
     const QString build = RCV_BUILD_ID;
 #elif defined(NDEBUG)
@@ -87,7 +133,7 @@ QJsonObject machine() {
 #endif
     return {{"event", "environment"}, {"os", QSysInfo::prettyProductName()},
             {"architecture", QSysInfo::currentCpuArchitecture()}, {"power", supply},
-            {"chip", cpuKnown ? QString::fromUtf8(cpu) : QStringLiteral("unknown")},
+            {"chip", chip},
             {"ramBytes", ramKnown ? QJsonValue(qint64(memory)) : QJsonValue()},
             {"qt", qVersion()}, {"occt", OCC_VERSION_COMPLETE}, {"build", build},
             {"display", "shaded+edges"}, {"projection", "orthographic"}};
@@ -360,8 +406,7 @@ void isolate(const QDir& dir) {
         row["windows"] = QApplication::allWindows().size();
         row["liveContexts"] = Viewport::liveContexts();
         row["liveDrivers"] = Viewport::liveDrivers();
-        row["malloc"] = heapStats();
-        row["rssBytes"] = residentBytes();
+        recordMemory(row);
         report(row);
     };
     // Exercise repeated reloads in a single persistent window. Compare
@@ -385,7 +430,9 @@ void isolate(const QDir& dir) {
     for (int group = 0; group < 3; ++group) {
         for (int i = 1; i <= 10; ++i) {
             {
+#ifdef Q_OS_MACOS
                 CocoaBenchPool pool;
+#endif
                 if (group == 2) {
                     MainWindow w;
                     expose(w);
@@ -420,13 +467,17 @@ void cycles(const QDir& dir) {
     QVector<std::weak_ptr<const XdeStorage>> stores;
     QTemporaryDir temp;
     require(temp.isValid(), "cannot create export test directory");
-    report({{"event", "beforeCycles"}, {"rssBytes", residentBytes()}, {"malloc", heapStats()},
-            {"liveContexts", Viewport::liveContexts()}, {"liveDrivers", Viewport::liveDrivers()}});
+    QJsonObject before{{"event", "beforeCycles"}, {"liveContexts", Viewport::liveContexts()},
+                       {"liveDrivers", Viewport::liveDrivers()}};
+    recordMemory(before);
+    report(before);
     for (int i = 0; i < 20; ++i) {
         const auto& name = files.at(i % files.size());
         QJsonObject row;
         {
+#ifdef Q_OS_MACOS
             CocoaBenchPool pool;
+#endif
             MainWindow w;
             expose(w);
             row = openModel(w, dir.filePath(name));
@@ -469,8 +520,7 @@ void cycles(const QDir& dir) {
         row["driversAfterClose"] = Viewport::liveDrivers();
         row["widgetsAfterClose"] = QApplication::allWidgets().size();
         row["windowsAfterClose"] = QApplication::allWindows().size();
-        row["mallocAfterClose"] = heapStats();
-        row["rssAfterCloseBytes"] = residentBytes();
+        recordMemory(row, true);
         report(row);
         require(!live && !xde && !row.value("displayedAfterClose").toInt(), "retained scene after close");
     }
@@ -491,7 +541,7 @@ int main(int argc, char** argv) {
             // Real models may be partial and do not have a known pick target.
             // No source paths, model names, geometry, labels or screenshots in the report.
             Message::DefaultMessenger()->ChangePrinters().Clear();
-            require(QApplication::platformName() == "cocoa", "native macOS required");
+            require(QApplication::platformName() == nativePlatform, "native desktop required");
             const auto path = args[2];
             const auto suffix = QFileInfo(path).suffix().toLower();
             require(suffix == "stp" || suffix == "step", "provide one local STEP");
@@ -529,8 +579,8 @@ int main(int argc, char** argv) {
         require(!repeat, "--repeat requires --model");
         const bool onlyCycles = args.removeAll("--cycles-only") != 0;
         const bool controls = args.removeAll("--isolate") != 0;
-        require(args.size() == 2 && !(controls && onlyCycles) && QApplication::platformName() == "cocoa",
-                "usage on native macOS: rcv_bench fixtures [--cycles-only | --isolate]");
+        require(args.size() == 2 && !(controls && onlyCycles) && QApplication::platformName() == nativePlatform,
+                "usage on native desktop: rcv_bench fixtures [--cycles-only | --isolate]");
         const QDir dir(args.at(1));
         if (controls) {
             report(machine());

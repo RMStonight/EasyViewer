@@ -1,4 +1,5 @@
 #include "cad/Import.h"
+#include "core/LocalPath.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -24,6 +25,10 @@
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
+#ifdef Q_OS_WIN
+#include <cstdio>
+#include <share.h>
+#endif
 
 namespace {
 
@@ -34,7 +39,7 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-bool near(double a, double b) {
+bool nearlyEqual(double a, double b) {
     return std::abs(a - b) < 1e-6;
 }
 
@@ -93,14 +98,14 @@ void testDegreeUnits(const QTemporaryDir& dir) {
         "#9901 = PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.745329251994E-2),#9902);\n"
         "#9902 = " + radians);
     const auto doc = load(writeFile(dir, "degree.step", degrees), 12);
-    require(doc->sourceUnit == "mm" && near(doc->bounds.span(0), 40.) && near(doc->bounds.span(2), 10.)
+    require(doc->sourceUnit == "mm" && nearlyEqual(doc->bounds.span(0), 40.) && nearlyEqual(doc->bounds.span(2), 10.)
             && doc->warnings.join(" ").contains("弧度"), "degree recovery: units, bounds or warning");
     bool found = false;
     for (TopExp_Explorer it(doc->nodes.front().shape, TopAbs_FACE); it.More(); it.Next()) {
         const BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
         if (surface.GetType() == GeomAbs_Cone) {
             found = true;
-            require(near(std::abs(surface.Cone().SemiAngle()), std::numbers::pi / 4.),
+            require(nearlyEqual(std::abs(surface.Cone().SemiAngle()), std::numbers::pi / 4.),
                     "cone angle was not converted from degrees");
         }
     }
@@ -178,7 +183,7 @@ void testSessionReuse(const QTemporaryDir& dir, const QByteArray& bytes) {
     file.close();
     auto third = importer(path, 74).document;
     require(third && third->xde != first->xde && third->sourceUnit == "cm"
-            && near(third->bounds.span(0), 10 * first->bounds.span(0)), "stale cached geometry");
+            && nearlyEqual(third->bounds.span(0), 10 * first->bounds.span(0)), "stale cached geometry");
     const std::weak_ptr<const Document> released = third;
     third.reset();
     require(released.expired(), "the cache kept a closed or rejected document alive");
@@ -190,7 +195,7 @@ void testGenerated(const QTemporaryDir& dir) {
     const auto bytes = writeShape(box);
     const auto doc = load(writeFile(dir, "block.stp", bytes), 1);
     for (int axis = 0; axis < 3; ++axis)
-        require(near(doc->bounds.span(axis), size[axis]), "generated box extent");
+        require(nearlyEqual(doc->bounds.span(axis), size[axis]), "generated box extent");
 
     auto unknown = bytes;
     const auto context = unknown.indexOf("GLOBAL_UNIT_ASSIGNED_CONTEXT");
@@ -205,7 +210,7 @@ void testGenerated(const QTemporaryDir& dir) {
     auto centimetres = bytes;
     centimetres.replace(".MILLI.", ".CENTI.");
     const auto cm = load(writeFile(dir, "centimetres.step", centimetres), 11);
-    require(cm->sourceUnit == "cm" && near(cm->bounds.span(0), size[0] * 10.),
+    require(cm->sourceUnit == "cm" && nearlyEqual(cm->bounds.span(0), size[0] * 10.),
             "SI centimetres not converted exactly once");
     testSessionReuse(dir, bytes);
     testMissingCurve(dir, bytes);
@@ -216,6 +221,33 @@ void testGenerated(const QTemporaryDir& dir) {
     reject(dir.filePath("missing.step"), ImportError::InvalidInput);
 }
 
+void testLocalPaths(const QTemporaryDir& dir, const QByteArray& bytes, const Document& original) {
+    require(!isLocalPath({}) && !isLocalPath(QStringLiteral("bad\0.stp"))
+            && !isLocalPath("//server/share/example.stp"), "invalid path accepted");
+#ifdef Q_OS_WIN
+    require(!isLocalPath(R"(\\server\share\example.stp)")
+            && !isLocalPath(R"(\\?\C:\example.stp)") && !isLocalPath("C:/example:stream.stp"),
+            "network, device or alternate stream path accepted");
+#endif
+    const auto folder = QStringLiteral("组件 folder-0001/").repeated(18);
+    require(QDir(dir.path()).mkpath(folder), "create nested STEP folder");
+    auto crlf = bytes;
+    crlf.replace("\r\n", "\n").replace("\n", "\r\n");
+    const auto path = writeFile(dir, folder + "复测 Ω.STP", crlf);
+    const auto copy = load(QDir::toNativeSeparators(path), 8);
+    require(copy->fileName == "复测 Ω.STP" && copy->sourceUnit == original.sourceUnit,
+            "long Unicode STEP path");
+    for (int axis = 0; axis < 3; ++axis)
+        require(nearlyEqual(copy->bounds.span(axis), original.bounds.span(axis)), "CRLF STEP extent");
+#ifdef Q_OS_WIN
+    auto* locked = _wfsopen(nativeLocalPath(path).toStdWString().c_str(), L"rb", _SH_DENYRW);
+    require(locked, "lock STEP input");
+    const auto result = importStep(path, 9);
+    std::fclose(locked);
+    require(!result.document && result.code == ImportError::InvalidInput, "locked STEP was accepted");
+#endif
+}
+
 void testFiles(const QDir& fixtures, const QTemporaryDir& dir) {
     QFile source(fixtures.filePath("F01_mount.step"));
     require(source.open(QIODevice::ReadOnly), "read fixture");
@@ -223,12 +255,13 @@ void testFiles(const QDir& fixtures, const QTemporaryDir& dir) {
     const auto path = writeFile(dir, "测试 安装板.STEP", bytes);
     const auto plate = load(path, 2);
     require(plate->fileName == "测试 安装板.STEP" && plate->sourceUnit == "mm"
-            && near(plate->contextToMm.first(), 1.), "Unicode name and mm evidence");
+            && nearlyEqual(plate->contextToMm.first(), 1.), "Unicode name and mm evidence");
     QFile copy(path);
     require(copy.open(QIODevice::ReadOnly) && copy.readAll() == bytes, "input changed");
+    testLocalPaths(dir, bytes, *plate);
     const auto block = load(fixtures.filePath("F03_inch.step"), 3);
     require(block->xde != plate->xde && block->sourceUnit == "inch"
-            && near(block->contextToMm.first(), 25.4), "inch evidence or XDE ownership");
+            && nearlyEqual(block->contextToMm.first(), 25.4), "inch evidence or XDE ownership");
     QFile inch(fixtures.filePath("F03_inch.step"));
     require(inch.open(QIODevice::ReadOnly), "read inch fixture");
     auto mismatched = inch.readAll();
@@ -266,8 +299,8 @@ void testInstances(const QDir& fixtures) {
             && a.color->IsEqual(*b.color), "definition colors");
     const auto delta = b.localToWorld.Transformation().TranslationPart()
                        - a.localToWorld.Transformation().TranslationPart();
-    require(near(delta.X(), 0.) && near(delta.Y(), b.localToParent.Transformation().TranslationPart().X())
-            && near(delta.Y(), b.bounds.min[1] - a.bounds.min[1]), "parent rotation applied incorrectly");
+    require(nearlyEqual(delta.X(), 0.) && nearlyEqual(delta.Y(), b.localToParent.Transformation().TranslationPart().X())
+            && nearlyEqual(delta.Y(), b.bounds.min[1] - a.bounds.min[1]), "parent rotation applied incorrectly");
     const auto arrayPath = fixtures.filePath("F09_array.step");
     const auto array = load(arrayPath, 5);
     QSet<QString> ids, definitions;

@@ -87,8 +87,8 @@ QByteArray fixture(const QJsonObject& root, quint32 lastIndex = 2) {
 
 int main(int argc, char** argv) try {
     QCoreApplication app(argc, argv);
-    check(argc == 2, "expected fixtures directory");
-    const auto path = QDir(QString::fromLocal8Bit(argv[1])).filePath("F07_box.glb");
+    check(app.arguments().size() == 2, "expected fixtures directory");
+    const auto path = QDir(app.arguments().at(1)).filePath("F07_box.glb");
     const auto result = importGlb(path, 73);
     check(bool(result.document), qPrintable(result.error));
     const auto& doc = *result.document;

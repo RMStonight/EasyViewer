@@ -1,5 +1,6 @@
 #include "cad/Measure.h"
 #include "cad/OtherImport.h"
+#include "core/LocalPath.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -19,6 +20,10 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#ifdef Q_OS_WIN
+#include <cstdio>
+#include <share.h>
+#endif
 
 namespace {
 using namespace rcv;
@@ -58,6 +63,28 @@ void reject(const ImportResult& result, ImportError code) {
             && (result.cancelled || !result.error.isEmpty()), "invalid import result");
 }
 
+void testIgesPath(const QTemporaryDir& temp, QByteArray bytes, const Document& original) {
+    const auto folder = QStringLiteral("零件 folder-0002/").repeated(18);
+    require(QDir(temp.path()).mkpath(folder), "create nested IGES folder");
+    bytes.replace("\r\n", "\n").replace("\n", "\r\n");
+    const auto path = write(temp, folder + "英制 Ω.igs", bytes);
+    const auto copy = loaded(importIges(QDir::toNativeSeparators(path), 20), "IGES", 20);
+    require(copy->fileName == "英制 Ω.igs" && copy->sourceUnit == original.sourceUnit,
+            "long Unicode IGES path");
+    for (int axis = 0; axis < 3; ++axis)
+        require(std::abs(copy->bounds.span(axis) - original.bounds.span(axis)) < 1e-5,
+                "CRLF IGES extent");
+#ifdef Q_OS_WIN
+    auto* locked = _wfsopen(nativeLocalPath(path).toStdWString().c_str(), L"rb", _SH_DENYRW);
+    require(locked, "lock IGES input");
+    const auto result = importIges(path, 20);
+    std::fclose(locked);
+    reject(result, ImportError::InvalidInput);
+#endif
+    QFile input(path);
+    require(input.open(QFile::ReadOnly) && input.readAll() == bytes, "IGES source changed");
+}
+
 DocumentPtr iges(const QDir& fixtures, const QTemporaryDir& temp) {
     const auto path = fixtures.filePath("F05_mount.igs");
     QStringList progress;
@@ -88,6 +115,7 @@ DocumentPtr iges(const QDir& fixtures, const QTemporaryDir& temp) {
             "inch IGES metadata");
     for (int axis = 0; axis < 3; ++axis)
         require(std::abs(inch->bounds.span(axis) - extents[axis]) < 1e-5, "IGES unit conversion");
+    testIgesPath(temp, bytes, *inch);
     reject(importIges(write(temp, "short.igs", bytes.chopped(90)), 19), ImportError::InvalidInput);
     writer.Model()->ChangeGlobalSection().SetUnitName(new TCollection_HAsciiString("UNKNOWN"));
     std::ostringstream unknown;

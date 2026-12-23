@@ -11,6 +11,13 @@
 
 namespace rcv {
 
+// Qt::ControlModifier maps to Command on macOS.
+#ifdef Q_OS_WIN
+inline constexpr auto multiSelectKey = "Ctrl";
+#else
+inline constexpr auto multiSelectKey = "⌘";
+#endif
+
 // Keep the active mode legible on both the macOS toolbar and the dock.
 inline QString modeButtonStyle() {
     return QStringLiteral(

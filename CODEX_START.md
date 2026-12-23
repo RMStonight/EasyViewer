@@ -1,6 +1,12 @@
 # 交给本地 Codex 的指令
 
-## 首次启动 · 复制下方整段
+## 接手已有工程
+
+**Windows 11** 请使用 [Windows 11 开发交接中的指令](docs/11-windows.md#直接交给-windows-上的-codex)，从 W01 开始。用户已在 D20 明确追加该平台。
+
+**macOS** 请先读 [工作记录](work/STATUS.md) 的最新条目，再按 [本机内测说明](RUN.md) 复跑。`dev` 和 `release` 用于 Mac，`win11` 单独构建。
+
+## 历史记录 · 最初的 macOS 首轮指令
 
 ```text
 请在当前目录从零实施 EasyViewer 的 macOS V1。先读 AGENTS.md、README.md、work/STATUS.md，按 docs/06-plan.md 的任务顺序执行。技术路线已定为 C++20、Qt6 Widgets、OCCT、CMake。源码就在当前根目录下创建，保留交接资料和全部测试输入。暂不做 X_T、X_B、Windows、Web 版或其他商业内核。

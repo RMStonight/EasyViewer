@@ -1,4 +1,5 @@
 #include "cad/XtImport.h"
+#include "core/LocalPath.h"
 #include "cad/XtGeometry.h"
 
 #include <BRepBndLib.hxx>
@@ -234,7 +235,7 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
         throw Failure{ImportError::UnitUnknown, "请确认 X_T 源单位。"};
     if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
     QFile file(path);
-    if (path.contains(QChar::Null) || path.startsWith("//") || !info.isFile() || !file.open(QIODevice::ReadOnly))
+    if (!isLocalPath(path) || !info.isFile() || !file.open(QIODevice::ReadOnly))
         throw Failure{ImportError::InvalidInput, "无法读取本地 X_T 文件。"};
     if (file.size() > xt::MaxBytes)
         throw Failure{ImportError::ResourceLimit, "X_T 超过 128 MiB 的预览上限。"};

@@ -1,60 +1,71 @@
-# EasyViewer · macOS 三维模型查看器
+# EasyViewer
 
-0.1.10 改进 X_T 的曲面交线、圆角与周期接缝。测量栏保留七项工具。要量到曲面上的指定位置，可先建曲面点，再选「两点距离」。支持在同一进程中并排查看多个模型。打开新文件时，旧模型仍可旋转、选择和测量。
+**离线三维 CAD 查看器，面向机械装配检查和安装尺寸复核。** 打开模型，沿装配树找到零件，在原始几何上量孔距、查间隙，再把带标注的视图保存为图片。整个过程在本机完成，无需安装原设计软件或上传模型。
 
-本机可直接打开 `build/internal-0.1.10/EasyViewer.app`。这份内测副本包含 Qt、OCCT 和运行资源，适用于 Apple Silicon、macOS 26.0 及以上，仅在开发机验证。构建和打包命令见 [本机内测说明](RUN.md)，另见 [实测记录](work/STATUS.md) 与 [更名及兼容说明](docs/10-easyviewer-rename.md)。
+[使用指南](release/README_使用说明.md) · [macOS 构建与启动](RUN.md) · [Windows 11 适配](docs/11-windows.md) · [测量定义](docs/05-geometry.md)
 
-给需要快速核对供应商数模和 AGV 安装结构的工程人员。第一条验收路径是打开一份 STEP，定位到安装板，点选两个圆孔，得到孔径、中心距和 XYZ 分量。第二条是找到装配中两个相同的零件，分别隐藏、复原并测量实际间隙。
+![EasyViewer 装配窗口，左侧为装配树，右侧为带压盖、滚珠、保持架与键槽的轴承座总成](docs/images/assembly.png)
 
-本目录包含应用源码、开发计划、测试数据和验收工具。[开发手册](Handbook.html) 保留初始交接时的离线快照。当前版本以可编辑 Markdown 和工作记录为准。
+三张截图均来自 macOS 实际窗口。图中的[轴承座总成](examples/BearingAssembly.cpp)由代码生成，共 39 个零件实例，包含 12 颗滚珠、内外圈、保持架、传动轴和紧固件。
 
-## 现在怎么做
+## 从装配到尺寸
 
-1. 使用者可按 [使用说明](release/README_使用说明.md) 打开安装板样件，核对孔距。
-2. 开发时从含 AGENTS.md 和 CMakeLists.txt 的目录运行 `bash tools/verify_macos.sh dev`，再运行 `open build/dev/EasyViewer.app`。继续开发请先读 [工作记录](work/STATUS.md)。
-3. 以下两条命令分别检查环境、九份测试输入及验收数据，均不下载依赖。
+### 先找到要看的零件
+
+在装配树中按名称或序号搜索，选中零件后按 `I` 隔离、`H` 隐藏，或右键切换透明。即使多颗螺钉引用同一个零件定义，也能单独控制其中一颗。一次打开多份文件时，每份模型使用独立窗口。新模型在后台排队读取，已打开的窗口仍可旋转和测量。
+
+### 核对两孔的中心距
+
+按 `M` 进入「两点距离」，将「取点」设为「圆心」，依次点选底板前排两个沉孔的外圆。图中两处孔口直径均为 **Ø20.00 mm**，中心距为 **184.00 mm**。两圆心等高且沿 X 轴排列，因此 ΔX 为 184.00 mm，ΔY 和 ΔZ 均为零。要检查两条孔边之间还剩多少材料，可改用「最小距离」并选择对应的边。
+
+![两点距离工具选中安装底板的两个沉孔，视口显示中心距与三个方向的分量](docs/images/measurement.png)
+
+七种测量工具覆盖两点距离、点至直线、点至平面、最小距离、直边长度、平面夹角和世界包围盒。还可以捕捉直边中点、圆心和曲线极点，或在曲面上建立辅助点、轴线、法线、切线与切平面。固定读数后，旋转模型即可从其他方向复核。
+
+### 剖开壳体查看轴系
+
+按 `S` 开启剖切，选择 XZ 平面，输入 **81 mm** 并翻转，保留 Y ≤ 81 mm 的一侧。剖面经过轴心，可以看清传动轴、内外圈和壳体的相对位置。剖切仅影响显示，关闭后即可继续拾取几何。
+
+![XZ 剖切穿过轴承中心，显示轴、轴承与底座内部结构](docs/images/cross-section.png)
+
+| 想分享什么 | 选择的输出 | 包含的内容 |
+| --- | --- | --- |
+| 当前复核结果 | PNG 截图 | 当前视口、可见标注、临时透明和剖切效果 |
+| 同事可旋转查看的模型 | GLB 模型 | 已读入的几何，含隐藏件、可表达的层级、实例和基础色。临时标注与剖切不写入文件 |
+
+部分模型导出前需要确认，GLB 会带有缺失标记。分享前请检查隐藏零件和零件名。
+
+## 支持的格式
+
+| 本地文件 | 查看与测量范围 |
+| --- | --- |
+| STEP / STP | 自包含、单位明确的 B-Rep 模型。读取装配层级、实例变换、名称和基础色，在原始几何上测量 |
+| IGES / IGS | 读取单位明确、比例为 1∶1 的曲面和曲线，保留独立面与边 |
+| X_T（实验性） | 限部分 `SCH_*_30000_13006` 文本布局，最大 128 MiB。默认按米读取，可改单位。区分可测几何、近似预览和缺失部分 |
+| STL | 支持二进制与 ASCII，打开时确认长度单位，提供网格近似包围盒 |
+| GLB | 自包含的静态 glTF 2.0 三角网格、线段和点，支持基础色，提供网格近似包围盒 |
+
+暂不支持 X_B、SLDPRT、SLDASM、DWG 或外部引用装配。更多限制见[格式说明](docs/01-product.md)。
+
+## 技术与系统
+
+EasyViewer 使用 **C++20、Qt 6 Widgets、Open CASCADE Technology 和 CMake**。STEP 通过 XDE 保留装配结构。OCCT 的 AIS / V3d 和 OpenGL 负责显示与拾取，CAD 测量使用保留的几何和拓扑。内部长度统一为毫米，使用双精度计算，默认显示两位小数。网格估算在界面上单独标明。
+
+| 系统 | 当前可用范围 |
+| --- | --- |
+| macOS · Apple Silicon | 0.1.10 本机内测。构建目标为 macOS 26.0 起，已在 M2、macOS 26.3 验证。独立应用未公证，第二台 Mac 未测 |
+| Windows 11 · x64 | 已提供 MSVC 2022 构建预设、原生窗口适配和验证脚本。Windows 编译与真机运行尚待验证 |
+
+## 在 Mac 上试用示例
+
+准备好 Xcode 命令行工具、CMake、Ninja、Python 3 和 Homebrew 提供的 Qt 6、OCCT 后，在仓库根目录执行。已验证的组合为 Qt 6.12.0 和 OCCT 7.9.3。
 
 ```sh
-bash tools/doctor_macos.sh
-python3 tools/check.py
+bash tools/verify_macos.sh release
+cmake --build --preset release --target bearing_demo
+open -a "$PWD/build/release/EasyViewer.app" "$PWD/build/release/BearingAssembly.step"
 ```
 
-## 范围和里程碑
+`bearing_demo` 是可选目标，仅在本机生成截图中的 STEP 装配。也可直接打开[双孔安装板](fixtures/F01_mount.step)练习测量，两个 Ø6.50 mm 孔的中心距为 80.00 mm。
 
-| 到达节点 | 你在 Mac 上能做的事 | 必须看到的证据 |
-|---|---|---|
-| M1 图形验证 | 转动立方体，在不同缩放比例下选择顶点 | 真机可见、点选不偏移、重复关窗不崩溃 |
-| M2 导入 | 打开毫米和英寸 STEP，错误文件不破坏当前模型 | 2 英寸边显示 50.80 mm |
-| M3 装配 | 展开装配树，选中并隔离一个重复实例 | 另一个实例仍在正确位置 |
-| M4 测量 | 核对孔距、角度、空间距离 | 双孔中心距 80 mm，两块之间间隙 15 mm |
-| M5 评审 | 动态剖切、临时标注、导出 PNG | 图片与当前视图一致，剖切不改变实体 |
-| M6 交换 | 预览 IGES、STL、GLB，将已读入的模型导出 GLB | 无错误缩放和轴向翻转，网格明确标识 |
-| M7 交付 | 在没有开发环境的同事 Mac 上离线启动 | 依赖检查、实机记录、测试清单和已知限制 |
-
-M0 先探测开发机。M5 是 STEP 内测版，M7 是建议的完整 V1。只做 macOS。X_T 的适用范围见 [格式能力](docs/01-product.md)，暂不支持 X_B 和 SolidWorks 原生格式。优先在手上的 Mac 上原生构建。Apple Silicon 是建议的首测平台，未假设用户机器一定是该架构。
-
-## 阅读顺序
-
-| 读者和问题 | 文档 |
-|---|---|
-| 项目负责人 · 做到什么程度 | [01 产品边界](docs/01-product.md) · [06 开发任务](docs/06-plan.md) |
-| 使用者 · 操作和界面 | [02 界面与交互](docs/02-interaction.md) |
-| 开发者 · 工程如何分层 | [03 架构与数据流](docs/03-architecture.md) · [04 macOS 构建](docs/04-macos.md) |
-| 几何开发 · 数值如何定义 | [05 测量规范](docs/05-geometry.md) · [样件说明](fixtures/README.md) |
-| 测试与交付 · 如何判定完成 | [07 验收与性能](docs/07-validation.md) · [08 打包与维护](docs/08-release.md) |
-| 需要查 API 或授权条件 | [09 一手资料](docs/09-sources.md) |
-| 本地 Codex | [执行规则](AGENTS.md) · [首轮与续做指令](CODEX_START.md) · [工作记录](work/STATUS.md) |
-
-## 源码与本地文件
-
-本地 Git 使用 main 分支。构建、日志、临时验收结果和真实模型放在 build、work/local 或 local-data，均由 .gitignore 排除。tests 保留可复跑的测试代码，fixtures 和 qa 保留原始基线。提交前可用 `git status --short --ignored` 和 `git add --dry-run .` 核对范围。
-
-当前仅构建 macOS 应用。另见 [Windows 11 移植评估](docs/11-windows.md)。
-
-## 机器可读的输入
-
-- [验收表](qa/acceptance.csv) 可用 Numbers 或 Excel 打开。执行时复制到本地记录目录，按用例 ID 回填，保留原表。
-- [数值基准](qa/expected.json) 定义容差、键、单位和里程碑。应用的测试程序只读样件，自行计算结果。外部比较器才读取数值基准。
-- [环境探测](tools/doctor_macos.sh) 和 [测试比较器](tools/check.py) 都可先阅读再执行。后者的默认检查通过只说明输入完好，不代表软件通过测试。
-
-软件运行时无需网络。研发阶段可按需获取公开依赖。客户图纸、真实整车、路径和截图留在本机；本包仅含合成样件。
+[工程架构](docs/03-architecture.md) · [合成样件](fixtures/README.md) · [构建与打包](RUN.md) · [验证记录](work/STATUS.md)

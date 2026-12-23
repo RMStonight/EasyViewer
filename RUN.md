@@ -1,5 +1,7 @@
 # EasyViewer 本机内测说明
 
+本页适用于 macOS。Windows 11 x64 请从[独立构建与验收步骤](docs/11-windows.md)开始。两端均可在配置测试工程后，执行 `cmake --build --preset release --target bearing_demo`（Windows 将 `release` 换为 `win11`），在对应构建目录生成 [README](README.md) 中的 `BearingAssembly.step`。
+
 此版在 Apple M2、macOS 26.3、SDK 26.2、Apple Clang 17、Qt 6.12.0 和 OCCT 7.9.3 下开发。使用 Homebrew 的 qtbase、opencascade 与 Ninja。本机预设按已装依赖的最低二进制版本设置为 macOS 26.0，其他版本和架构未验证。开发构建依赖本机环境。更多记录见 [开发状态](work/STATUS.md)，内测副本的操作说明见 [使用说明](release/README_使用说明.md)。
 
 ## 编译和启动

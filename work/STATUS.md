@@ -1,6 +1,6 @@
 # 开发状态与续做记录
 
-**当前版本**　2026-12-23，EasyViewer 0.1.10 本机内测。独立应用位于 `build/internal-0.1.10/EasyViewer.app`。测量工具精简为七项，X_T 几何还原优化按 D19 收尾。见[构建与启动](../RUN.md)、[本轮验收](../release/验收摘要.md)和 [Windows 11 评估](../docs/11-windows.md)。下一项 T24 跨机验证，之后 T25。历史条目中的旧构建路径和测试过程文件仅作记录。
+**当前版本**　2026-12-23，EasyViewer 0.1.10 本机内测。Mac 独立应用位于 `build/internal-0.1.10/EasyViewer.app`，本轮未重新打包。见[构建与启动](../RUN.md)、[内测验收](../release/验收摘要.md)和 [Windows 11 开发交接](../docs/11-windows.md)。按 D20 增加 Windows 源码适配，实机未测。Windows 下一项 W01，Mac 下一项 T24 跨机验证，之后 T25。历史条目中的旧构建路径和测试过程文件仅作记录。
 
 **初始交接基线**　2026-12-22 交接时已有文档、合成样件、预检和验收比较器，尚未创建应用。
 
@@ -38,6 +38,7 @@
 | D17 | 精简为八项测量，保留点至有限曲面。辅助几何平铺。世界包围盒保留所选结构，局部测量文档另设显式显示估算。采用用户提供的 Cube 10 Loupe 图标，工程与目录未改名 | 2026-12-23 用户追加，调整 D13、D15、D16，T05、T12–T16、T23–T24 | G03、G04、G06 仅保留底层数值契约。按 D07 只保留本机最新内测版 |
 | D18 | 工程和产品统一为 EasyViewer，内测应用标识为 `com.easyviewer.app`。主按钮略大于测量子按钮。沿用 D08 的独立窗口与后台读取，不新增标签页或全局阻塞 | 2026-12-23 用户确定名称和工具栏调整，T02、T08、T12–T15、T21、T24 | 旧 GLB 缺失标记继续可读。保留内部 rcv 入口。正式签名前复查应用标识和打开方式 |
 | D19 | 移除 G11 点至曲面，保留指定曲面点和 G01。完成本轮最后一次 X_T 还原优化。建立本地 Git，清理旧版构建与测试过程文件。Windows 11 仅评估 | 2026-12-23 用户要求，调整 D16–D17，T12–T15、T23–T24 | 原始样件、测试代码、QA 基线和设计资料保留。仍按 D07 先验证最新包。未经授权不提交或推送 |
+| D20 | 保持 macOS 现有功能和独立包，在共享工程内增加 Windows 11 x64 适配，实机验证交给 Windows 环境。取消追踪可再生成的图标预览与设计导出，保留源文件。README 使用无品牌合成装配的实际窗口截图 | 2026-12-23 用户要求，调整 D01、D19，W01–W04、T24 | Windows 编译、交互与独立包需分别验收。历史清理和对外发布另行决定 |
 
 ## 每轮追加一条
 
@@ -201,20 +202,20 @@
 
 ## 2026-12-23 · T24 · EasyViewer 图标候选
 
-- D12 的 10 款候选、[总览](../design/EasyViewer/EasyViewer.png)、[深浅背景对照](../design/EasyViewer/Sizes.png) 和[逐款文件](../design/EasyViewer/README.md) 位于 `design/EasyViewer/`。每款提供 SVG、透明外沿的 1024 像素 PNG 和 ICNS。16、32 像素使用独立精简图形。设计资料与应用编译隔离，未更改工程名、包标识、文件关联或原图标。原 ICNS 与独立构建中实际打包的图标散列一致。
+- D12 的 10 款候选及[矢量源文件与本地导出说明](../design/EasyViewer/README.md) 位于 `design/EasyViewer/`。每款提供 SVG、透明外沿的 1024 像素 PNG 和 ICNS。16、32 像素使用独立精简图形。设计资料与应用编译隔离，未更改工程名、包标识、文件关联或原图标。原 ICNS 与独立构建中实际打包的图标散列一致。
 - arm64、SDK 26.2、Qt 6.12.0、OCCT 7.9.3。用 Node.js 和 sharp 渲染矢量稿，本机可复跑 `node design/EasyViewer/export.cjs build/easyviewer-icons`（需可加载 sharp）。系统 iconutil 在沙箱内对原图标和首款均报 Invalid Iconset，在沙箱外完成打包。反向导出时发现 16、32 像素的 1× PNG 边缘变亮。改用 ImageIO 直接读原 ICNS、CoreGraphics 在相同色彩空间解码并校验，10 款各 10 张与相应源 PNG 的预乘 RGBA 像素全部一致。已目视复核总览、放大细节及深浅底 64、32、16 像素。验证记录及 ZIP 位于 `work/local/easyviewer-icons/`，见 native.log、zip-check.log。
 - 独立 Debug 目录 `build/easyviewer-icons-check`。采用 dev 预设，先跑 geometry 和 measure，再执行 `ctest --test-dir build/easyviewer-icons-check -V`，26/26 通过。M2、M3、M4、M6、M7 分别 7/7、19/19、34/34、50/50、50/50。保留既有 Cocoa 高分辨率接口弃用警告和缺少可选 Vulkan 头的提示。启动方式见 [RUN](../RUN.md)。未触碰 fixtures、qa 或内测包。
 - 下一项 T24 待选定后接入图标，并验证 Finder、Dock 和窗口切换器中的实机效果。本轮未替换应用图标，以上实机显示未测。T23 的 X_T 复核按上一条记录继续。
 
 ## 2026-12-23 · T24 · EasyViewer 白底线条版
 
-- 按用户最新要求将 D12 候选重画为 10 款纯白底线条图标。深墨色描边，蓝色突出被测几何，不使用渐变或投影。见 [总览](../design/EasyViewer-Line/EasyViewer-Line.png)、[小尺寸对照](../design/EasyViewer-Line/Sizes.png) 和 [逐款资源](../design/EasyViewer-Line/README.md)。上轮彩色设计的文件校验和保持一致，工程名和应用资源未改。
+- 按用户最新要求将 D12 候选重画为 10 款纯白底线条图标。深墨色描边，蓝色突出被测几何，不使用渐变或投影。见 [矢量源文件与本地导出说明](../design/EasyViewer-Line/README.md)。上轮彩色设计的文件校验和保持一致，工程名和应用资源未改。
 - 使用相同 arm64、SDK 26.2、Qt 6.12.0、OCCT 7.9.3 环境。图标复跑入口为 `node design/EasyViewer-Line/export.cjs build/easyviewer-line`，需要 sharp 和 macOS iconutil。已核对 SVG 结构、纯白底板与透明外角，目视复核 64、32、16 像素浅色与深色背景。用 ImageIO 和 CoreGraphics 解码，10 份 ICNS 共 100 张图像与源 PNG 逐像素一致。见 `work/local/easyviewer-line/` 下的 native.log 和 zip-check.log。
 - 增量构建 `cmake --build build/easyviewer-icons-check` 无需重编。geometry、measure 和完整 CTest 26/26 通过，M2、M3、M4、M6、M7 分别通过 7、19、34、50、50 项数值检查。下一项 T24 待选定图标后接入并验证 Dock 和 Finder，应用内实装效果未测。原应用启动方式见 [RUN](../RUN.md)。
 
 ## 2026-12-23 · T24 · EasyViewer 棱边刻度系列
 
-- 按用户新选的方向，以首轮 01「棱边刻度」的 SVG 为基础，恢复蓝色渐变和立体色块，拓展 10 款新图标。见 [总览](../design/EasyViewer-Cube/EasyViewer-Cube.png)、[小尺寸对照](../design/EasyViewer-Cube/Sizes.png) 及 [逐款文件](../design/EasyViewer-Cube/README.md)。前两轮 68 份文件的校验和保持一致。工程名、应用资源和文件关联未变。
+- 按用户新选的方向，以首轮 01「棱边刻度」的 SVG 为基础，恢复蓝色渐变和立体色块，拓展 10 款新图标。见 [矢量源文件与本地导出说明](../design/EasyViewer-Cube/README.md)。前两轮 68 份文件的校验和保持一致。工程名、应用资源和文件关联未变。
 - 预览无需编译。macOS 上可用 Node.js、sharp 和 iconutil 复跑 `node design/EasyViewer-Cube/export.cjs build/easyviewer-cube`。已核对 SVG 结构、1024 像素 PNG 透明外角和深浅背景下的 64、32、16 像素效果。ImageIO 和 CoreGraphics 回读 10 份 ICNS，100 张图像与各自的源图逐像素一致。ZIP 校验通过。记录见 `work/local/easyviewer-cube/` 下的 native.log、ctest.log 和 zip-check.log。
 - 独立目录执行 `cmake --build build/easyviewer-icons-check --parallel 4`，先跑 geometry 和 measure，再执行 `ctest --test-dir build/easyviewer-icons-check -V`，28/28 通过。M2、M3、M4、M6、M7 分别通过 7、19、34、50、50 项。启动见 [RUN](../RUN.md)。下一项 T24 待选定后接入，Finder 和 Dock 实装效果未测。
 
@@ -263,7 +264,7 @@
 
 ## 2026-12-23 · T24 · 刻度透镜五版
 
-- 根据用户指定的「棱边刻度」第 10 款，保留蓝色底板和刻度配色，将镜心向中心移动并调整模型、镜框大小。见 [原版与 A 至 E 对照](../design/EasyViewer-Loupe/EasyViewer-Loupe.png)、[小尺寸对照](../design/EasyViewer-Loupe/Sizes.png) 和 [五版文件](../design/EasyViewer-Loupe/README.md)。C 版镜心与底板中心重合，调整了手柄长度。缩小后白色镜框与模型顶面的分界较弱，已为 16、32 像素图形增加蓝色边缘，复核了深浅背景上的效果。
+- 根据用户指定的「棱边刻度」第 10 款，保留蓝色底板和刻度配色，将镜心向中心移动并调整模型、镜框大小。见 [矢量源文件与本地导出说明](../design/EasyViewer-Loupe/README.md)。C 版镜心与底板中心重合，调整了手柄长度。缩小后白色镜框与模型顶面的分界较弱，已为 16、32 像素图形增加蓝色边缘，复核了深浅背景上的效果。
 - 预览无需编译。在安装 sharp 的 macOS 上可执行 `node design/EasyViewer-Loupe/export.cjs build/easyviewer-loupe`。已检查 SVG、1024 像素 PNG、镜心位置、透明外角和 ZIP。ImageIO 与 CoreGraphics 回读 5 份 ICNS 的 50 张图像，与源图逐像素一致。既有三轮文件与应用图标共 103 项校验和未变。验证记录及 ZIP 位于 `work/local/easyviewer-loupe/`。
 - 本机 arm64、SDK 26.2，0.1.7 的 `cmake --build --preset dev` 无需重编。geometry、measure 和 `ctest --preset dev -V` 29/29 通过。M2、M3、M4、M6、M7 分别通过 7、19、34、50、50 项。启动方式见 [RUN](../RUN.md)。未替换应用图标，Finder 和 Dock 实装效果未测。图标的下一步为 T24 选定后接入，主线 T23 维持原计划。
 
@@ -329,3 +330,14 @@
 - 本地初始化 Git main，未暂存、提交、连接远程或外发。.gitignore 忽略构建、真实模型、本机记录、临时测试、凭据及打包结果。.gitattributes 保护原样件字节。git add --dry-run 列出 260 个候选文件，包含测试源码、设计、九份样件与 QA 基线。19 类本地路径检查均被忽略。
 - 在验证完成后按 D07 与 D19 将 71 项已核对的旧应用、旧构建、历史验收临时目录和专项试编译产物移至废纸篓，未清空。build 仅留 0.1.10 的 dev、release、internal-0.1.10。保留当前版本验证资料及独立的图标设计工作文件，未改动原始样件、qa、设计与资源。
 - 下一项 T24，使用无 Homebrew 的同架构 Mac 实测独立包，再做 T25。当前仅本机 ad hoc 签名，未公证，qtbase 许可正文仍待补齐。未测原厂尺寸全量对照、其他 X_T 布局、物理 1×、外设操作手感、第二台 Mac 与 Windows。Windows 静态评估见 [11 章](../docs/11-windows.md)。未做外部发布。
+
+## 2026-12-23 · D20　仓库减量、Windows 11 适配与公开示例
+
+- 仓库原先处于 main，HEAD 为 6d85ea6，与本地记录的 origin/main 一致。设计目录取消追踪 35 个候选 ICNS、35 个候选 PNG 和 8 张预览图，合计 32,328,458 字节。逐个核对仍在本机、内容与 HEAD 一致并命中忽略规则。保留 35 份 SVG、4 份导出脚本和正式应用资源。修正历史记录对本地预览的链接。新增 Windows 编译和 IDE 忽略规则。未改写历史、未提交或推送，旧提交仍占空间。
+- W01–W04 在 Mac 侧完成源码准备。共享 Qt、CAD、测量和应用框架。Windows 走 VS 2022 x64 Release 预设，新增 HWND 与 WNT_Window 桥接、按客户区像素拾取、系统及进程内存采样、Unicode 长路径和锁定文件处理、快捷键、原生资源与部署脚本。Apple 平台继续选用 Objective-C++、Cocoa_Window 与既有打包路径。详见 [Windows 11 交接指令](../docs/11-windows.md)。
+- Windows 辅助检查在 Mac 上进行。隔离的 CMake 小工程用已安装的 Qt 和 OCCT 导入目标检查开发启动、示例命令及 CTest 环境，两个带空格的附加路径顺序和参数均正确。核对 Python 配置目录、XML 清单和 ICO 的 32、64、128、256 像素四个 PNG 块与正式 ICNS 的对应图像一致。单独以本机只读文件替代 Windows 文件锁入口，验证 OCCT IGESFile_Read 与会话重建，F05 为 8 面、0 实体，范围 120 × 60 × 8 mm。另测英寸、CRLF、中文长路径和失败输入。上述测试不覆盖 Windows CRT、MSVC 或 Win32。
+- 在本机用 OCCT 生成无品牌轴承座，使用真实主窗口及视口拍摄[装配、测量与剖切](../README.md)，只收录三张 2400 × 1472 PNG。底板前排两条沉孔外圆实测 Ø20.00 mm，中心距 184.00 mm。可用 `cmake --build --preset release --target bearing_demo` 重建示例。首次写出时系统字符分类令“珠”的末字节被当作空白，示例生成器固定 C 字符分类并检查完整 UTF-8。复查几何、装配及 15 组颜色引用与拍摄样件一致，中文输出、拒绝覆盖同名文件通过。手动打开新生成的 BearingAssembly.step，核对 39 个实例、220.00 × 143.00 × 108.50 mm，XZ 翻转至 Y ≤ 81 mm 的剖面经过轴心。
+- Mac 验证环境同 D19。`bash tools/verify_macos.sh dev` 和 `bash tools/verify_macos.sh release --gui` 均通过 CTest 30/30。M2、M3、M4、M6、M7 分别 7/7、19/19、34/34、50/50、50/50，五份报告的 metrics 与改动前 0.1.10 Release 相同。原生 2× 与 `QT_SCALE_FACTOR=0.5` 模拟 1× 各通过窗口 26/26、遮挡 5/5、F02 GLB 独立回读和跨屏 45 次回点，最大回差分别约 0.71 和 1 逻辑像素。两轮 2× 遮挡测试曾在延迟拾取时收到自发鼠标或焦点事件，触发 tests/occlusion.cpp 的中断断言，保留首轮日志，未改判据，同一构建重跑均通过。
+- 证据位于 work/local/dev-20261223-154332、work/local/release-20261223-154523、work/local/release-20261223-154617。中断记录位于 work/local/release-20261223-153540、work/local/release-20261223-154435。原 Mac 独立包未修改，复跑 tools/audit_bundle.py 和 SHA256SUMS，54 个 arm64 Mach-O、深度严格签名及 173 项校验均通过。
+- 从拟保留的 196 个文件建立独立的中文和空格路径副本，不带构建缓存、设计导出和本地测试目录。全新 Release 编译、CTest 30/30、五组数值验证及 bearing_demo 生成通过，M7 与原版指标相同。仅见原有 Cocoa 高清 OpenGL 接口弃用警告。见 work/local/port/clean-snapshot.log。当前版本按文件原始字节合计约 4.16 MiB（原提交约 33.64 MiB），不含 Git 历史。
+- 下一项 Windows W01。在 Windows 11 上核实 SDK，执行 `py -3 tools/verify_windows.py`。MSVC 编译、Windows 文件锁与长路径、实际 GPU 和混合 DPI、部署目录及干净 Windows 机器均未测。Mac 仍待 T24 第二台同架构机器验证及 T25。物理 1× 未测。本轮保留 0.1.10 版本号，未做外部发布。

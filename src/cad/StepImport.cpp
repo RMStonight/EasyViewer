@@ -1,5 +1,6 @@
 #include "cad/StepImport.h"
 #include "cad/BodySelection.h"
+#include "core/LocalPath.h"
 
 #include <QByteArrayView>
 #include <QElapsedTimer>
@@ -53,6 +54,9 @@
 
 #include <algorithm>
 #include <cmath>
+#ifdef Q_OS_WIN
+#include <filesystem>
+#endif
 #include <fstream>
 #include <numbers>
 #include <utility>
@@ -106,10 +110,16 @@ std::ifstream openStream(const QString& path) {
     const auto suffix = info.suffix().toLower();
     if (suffix != "step" && suffix != "stp")
         throw Failure{ImportError::UnsupportedFormat, "仅支持 STEP / STP，请在原 CAD 中另存为 STEP。"};
-    if (path.contains(QChar::Null) || path.startsWith("//") || !info.isFile())
+    if (!isLocalPath(path) || !info.isFile())
         throw Failure{ImportError::InvalidInput, "请选择可读取的本地文件。"};
 
+#ifdef Q_OS_WIN
+    // A narrow Windows file name would depend on the user's ANSI code page.
+    const std::filesystem::path native(nativeLocalPath(path).toStdWString());
+    std::ifstream stream(native, std::ios::binary | std::ios::ate);
+#else
     std::ifstream stream(QFile::encodeName(path).constData(), std::ios::binary | std::ios::ate);
+#endif
     if (!stream)
         throw Failure{ImportError::InvalidInput, "无法读取文件，请检查访问权限。"};
     const std::streamoff size = stream.tellg();

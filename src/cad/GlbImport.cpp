@@ -1,4 +1,5 @@
 #include "cad/GlbImport.h"
+#include "core/LocalPath.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -136,7 +137,7 @@ public:
         QFile file(path);
         require(QFileInfo(path).suffix().compare("glb", Qt::CaseInsensitive) == 0,
                 "请选择自包含的 GLB 文件。", ImportError::UnsupportedFormat);
-        require(!path.contains(QChar::Null) && !path.startsWith("//")
+        require(isLocalPath(path)
                 && QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly), "请选择可读取的本地 GLB 文件。");
         const auto length = file.size();
         limit(length <= 512 * 1024 * 1024);

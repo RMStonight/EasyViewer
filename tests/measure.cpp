@@ -38,7 +38,7 @@ void require(bool condition, const char* what) {
         throw std::runtime_error(what);
 }
 
-void near(double actual, double expected, const char* what, double tolerance = 1e-8) {
+void checkNear(double actual, double expected, const char* what, double tolerance = 1e-8) {
     require(std::abs(actual - expected) <= tolerance, what);
 }
 
@@ -88,10 +88,10 @@ void basic() {
     const auto copy = s.add(p.shape);
     const auto line = s.add(BRepBuilderAPI_MakeEdge(a, b).Shape());
     const auto d = s.get(VertexDistance, p, q);
-    near(d.value, 13., "vertex distance");
+    checkNear(d.value, 13., "vertex distance");
     require(d.delta == std::array{-3., 4., -12.}, "signed vertex delta");
-    near(s.get(VertexDistance, p, copy).value, 0., "distinct coincident instances");
-    near(s.get(EdgeLength, line).value, d.value, "finite line");
+    checkNear(s.get(VertexDistance, p, copy).value, 0., "distinct coincident instances");
+    checkNear(s.get(EdgeLength, line).value, d.value, "finite line");
     reject(measure(s.doc, VertexDistance, p, p));
     reject(measure(s.doc, VertexDistance, p));
     reject(measure(s.doc, VertexDistance, p, line));
@@ -127,17 +127,17 @@ void midpoints() {
     const gp_Pnt expected(4.125, 3., 7.25);
     const auto snap = segmentMidpoint(a.shape);
     require(snap.has_value(), "trimmed segment not recognized");
-    near(snap->Distance(expected), 0., "world midpoint of rotated and reversed edge");
+    checkNear(snap->Distance(expected), 0., "world midpoint of rotated and reversed edge");
     const auto d = s.get(VertexDistance, a, b);
-    near(d.value, 13., "midpoints of repeated occurrences");
-    near(d.a.Distance(expected), 0., "midpoint anchor");
-    near(d.delta[2], -12., "midpoint signed delta");
+    checkNear(d.value, 13., "midpoints of repeated occurrences");
+    checkNear(d.a.Distance(expected), 0., "midpoint anchor");
+    checkNear(d.delta[2], -12., "midpoint signed delta");
     const auto vertex = s.add(BRepBuilderAPI_MakeVertex({4.125, 3., 5.}).Shape());
-    near(s.get(VertexDistance, vertex, a).value, 2.25, "vertex to midpoint");
+    checkNear(s.get(VertexDistance, vertex, a).value, 2.25, "vertex to midpoint");
     const auto xy = s.add(BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), -1., 1., -1., 1.).Shape());
     const auto projected = s.get(PointPlane, a, xy);
-    near(projected.value, expected.Z(), "midpoint to plane");
-    near(s.get(PointPlane, xy, a).a.Distance(projected.b), 0., "reversed midpoint projection");
+    checkNear(projected.value, expected.Z(), "midpoint to plane");
+    checkNear(s.get(PointPlane, xy, a).a.Distance(projected.b), 0., "reversed midpoint projection");
     reject(measure(s.doc, VertexDistance, a, a));
     reject(measure(s.doc, EdgeLength, a));
     reject(measure(s.doc, Minimum, a, b));
@@ -158,7 +158,7 @@ void midpoints() {
     s.doc.complete = false;
     reject(measure(s.doc, VertexDistance, a, b));
     s.doc.partialMeasurement = true;
-    near(s.get(VertexDistance, a, b).value, d.value, "verified local midpoint");
+    checkNear(s.get(VertexDistance, a, b).value, d.value, "verified local midpoint");
     s.doc.complete = true;
     s.doc.sourceFormat = "GLB";
     reject(measure(s.doc, VertexDistance, a, b));
@@ -173,19 +173,19 @@ void derivedPoints() {
     auto vertex = s.add(BRepBuilderAPI_MakeVertex({4.,4.,9.}).Shape());
     const double centers = s.get(CenterDistance, a, b).value;
     a.snap = b.snap = SnapKind::CircleCenter;
-    near(s.get(VertexDistance,a,vertex).value,5.,"arc center to vertex");
-    near(s.get(VertexDistance,a,b).value,centers,"same as center-distance tool");
-    near(s.get(PointPlane,a,plane).value,9.,"arc center to infinite plane");
-    near(s.get(PointPlane,plane,a).a.Distance({7.,0.,0.}),0.,"arc center foot");
+    checkNear(s.get(VertexDistance,a,vertex).value,5.,"arc center to vertex");
+    checkNear(s.get(VertexDistance,a,b).value,centers,"same as center-distance tool");
+    checkNear(s.get(PointPlane,a,plane).value,9.,"arc center to infinite plane");
+    checkNear(s.get(PointPlane,plane,a).a.Distance({7.,0.,0.}),0.,"arc center foot");
     auto tip = a;
     tip.snap = SnapKind::Extremum;
     tip.parameter = std::numbers::pi;
-    near(s.get(VertexDistance,tip,a).value,6.,"tip to center of same curve");
-    near(s.get(PointPlane,tip,plane).a.Distance({1.,0.,9.}),0.,"extremum projection");
+    checkNear(s.get(VertexDistance,tip,a).value,6.,"tip to center of same curve");
+    checkNear(s.get(PointPlane,tip,plane).a.Distance({1.,0.,9.}),0.,"extremum projection");
     auto outer = b, opposite = b;
     outer.snap = opposite.snap = SnapKind::Extremum;
     opposite.parameter = std::numbers::pi;
-    near(s.get(VertexDistance,outer,opposite).value,12.,"opposite points of one rim");
+    checkNear(s.get(VertexDistance,outer,opposite).value,12.,"opposite points of one rim");
     reject(measure(s.doc,VertexDistance,tip,tip));
     tip.parameter += .01;
     reject(measure(s.doc,VertexDistance,tip,vertex));
@@ -217,17 +217,17 @@ void guides() {
     auto point = create(SnapKind::SurfacePoint), tangent = create(SnapKind::TangentPlane);
     const auto axis = create(SnapKind::AxisLine), normal = create(SnapKind::NormalLine);
     require(point.aligned && tangent.aligned && normal.aligned,"axis snap");
-    near(snappedPoint(point)->Distance({110.,0.,5.}),0.,"front hit and location");
-    near(s.get(PointPlane,p,tangent).value,5.,"tangent plane");
-    near(s.get(PointPlane,point,tangent).value,0.,"contact with own tangent plane");
-    near(s.get(PointLine,normal,p).value,std::hypot(4.,10.),"distance to normal");
-    near(s.get(PointLine,point,axis).value,10.,"axis distance");
-    near(s.get(VertexDistance,p,point).value,std::hypot(5.,4.,10.),"distance to selected cylinder contact");
+    checkNear(snappedPoint(point)->Distance({110.,0.,5.}),0.,"front hit and location");
+    checkNear(s.get(PointPlane,p,tangent).value,5.,"tangent plane");
+    checkNear(s.get(PointPlane,point,tangent).value,0.,"contact with own tangent plane");
+    checkNear(s.get(PointLine,normal,p).value,std::hypot(4.,10.),"distance to normal");
+    checkNear(s.get(PointLine,point,axis).value,10.,"axis distance");
+    checkNear(s.get(VertexDistance,p,point).value,std::hypot(5.,4.,10.),"distance to selected cylinder contact");
     auto opposite = tangent;
     opposite.parameter = std::numbers::pi;
-    near(s.get(PlaneDistance,tangent,opposite).value,20.,"two planes on one face");
+    checkNear(s.get(PlaneDistance,tangent,opposite).value,20.,"two planes on one face");
     opposite.parameter *= .5;
-    near(s.get(PlaneAngle,tangent,opposite).value,90.,"tangent angle");
+    checkNear(s.get(PlaneAngle,tangent,opposite).value,90.,"tangent angle");
     reject(measure(s.doc,PlaneDistance,tangent,opposite));
     reject(measure(s.doc,PointPlane,p,face));
     reject(measure(s.doc,Minimum,p,face));
@@ -236,13 +236,13 @@ void guides() {
     reject(measure(s.doc,PointPlane,p,point));
     reject(measure(s.doc,PlaneDistance,tangent,tangent));
     auto straight = s.add(BRepBuilderAPI_MakeEdge(gp_Pnt(100.,0.,0.),gp_Pnt(101.,0.,0.)).Shape());
-    near(s.get(PointLine,p,straight).value,std::hypot(4.,15.),"extend line");
+    checkNear(s.get(PointLine,p,straight).value,std::hypot(4.,15.),"extend line");
     auto rim = s.add(BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(),10.)).Shape());
     auto edgeTangent = locateGuide(rim,SnapKind::TangentLine,ray,{10.,.01,0.},.1);
     require(edgeTangent && edgeTangent->aligned,"tangent extremum");
-    near(s.get(PointLine,p,*edgeTangent).value,std::hypot(105.,15.),"edge tangent");
+    checkNear(s.get(PointLine,p,*edgeTangent).value,std::hypot(105.,15.),"edge tangent");
     rim.snap = SnapKind::CircleCenter;
-    near(s.get(PointLine,rim,*edgeTangent).diameterA,20.,"diameter on point input");
+    checkNear(s.get(PointLine,rim,*edgeTangent).diameterA,20.,"diameter on point input");
     reject(measure(s.doc,PointLine,rim,face));
     auto outside = point;
     outside.v = 18.;
@@ -258,12 +258,12 @@ void guides() {
     const auto sphere = s.add(BRepBuilderAPI_MakeFace(gp_Sphere(frame,8.)).Shape());
     const auto pole = locateGuide(sphere,SnapKind::TangentPlane,gp_Lin({.02,0.,16.},-gp::DZ()),{},.1);
     require(pole && pole->aligned,"sphere pole");
-    near(s.get(PointPlane,p,*pole).value,7.,"pole plane");
+    checkNear(s.get(PointPlane,p,*pole).value,7.,"pole plane");
     const auto cone = s.add(BRepBuilderAPI_MakeFace(gp_Cone(frame,.45,5.),0.,
                                           2.*std::numbers::pi,0.,10.).Shape());
     const auto coneAxis = locateGuide(cone,SnapKind::AxisLine,gp_Lin({20.,1.,3.},-gp::DX()),{},.2);
     require(bool(coneAxis),"cone axis");
-    near(s.get(PointLine,p,*coneAxis).value,std::hypot(115.,4.),"cone axis distance");
+    checkNear(s.get(PointLine,p,*coneAxis).value,std::hypot(115.,4.),"cone axis distance");
     auto autoInput = p;
     autoInput.snap=SnapKind::Auto;
     reject(measure(s.doc,VertexDistance,autoInput,rim));
@@ -285,10 +285,10 @@ void originalSupports() {
         support->Add(input.shape);
         node.analyticSupports = support;
     }
-    near(s.get(PointPlane,vertex,xy).value,5.,"verified plane support");
-    near(s.get(PlaneDistance,xy,upper).value,7.,"parallel plane support");
-    near(s.get(PlaneAngle,xy,upper).value,0.,"plane orientation");
-    near(s.get(Diameter,wall).value,6.,"verified cylinder support");
+    checkNear(s.get(PointPlane,vertex,xy).value,5.,"verified plane support");
+    checkNear(s.get(PlaneDistance,xy,upper).value,7.,"parallel plane support");
+    checkNear(s.get(PlaneAngle,xy,upper).value,0.,"plane orientation");
+    checkNear(s.get(Diameter,wall).value,6.,"verified cylinder support");
     require(s.get(Diameter,wall).note.contains("边界"),"missing support-only diagnostic");
     reject(measure(s.doc,Minimum,xy,upper));
     reject(measure(s.doc,Minimum,wall,upper));
@@ -307,15 +307,15 @@ void ranges() {
     const auto right = s.add(box.Moved(translate(6., 2., 0.)), parent.node);
     s.add(box.Moved(translate(100., 0., 0.)));
     for (int axis = 0; axis < 3; ++axis)
-        near(s.get(Bounds, left).bounds.span(axis), size[axis], "arbitrary box size");
-    near(s.get(Bounds, parent).bounds.span(0), size[0] + 15., "parent extent");
+        checkNear(s.get(Bounds, left).bounds.span(axis), size[axis], "arbitrary box size");
+    checkNear(s.get(Bounds, parent).bounds.span(0), size[0] + 15., "parent extent");
     const auto whole = s.get(Bounds);
-    near(whole.bounds.span(0), size[0] + 109., "whole-document extent");
+    checkNear(whole.bounds.span(0), size[0] + 109., "whole-document extent");
     const auto selected = measureBounds(s.doc, {parent.node, left.node, right.node});
     require(selected.ok(), "multi-node bounds");
     require(whole.note.contains("包含隐藏件") && !selected.note.contains("包含隐藏件"),
             "hidden-parts note only applies to whole-document bounds");
-    near(selected.bounds.span(1), size[1] + 2., "selected subtree extent");
+    checkNear(selected.bounds.span(1), size[1] + 2., "selected subtree extent");
     reject(measureBounds(s.doc, {-1}));
     auto vertex = TopExp_Explorer(left.shape, TopAbs_VERTEX).Current();
     require(validateInput(s.doc, VertexDistance, {s.doc.generation, left.node, vertex}, false).isEmpty(),
@@ -351,15 +351,15 @@ void partialDocument() {
     reject(measure(s.doc, Minimum, first, second));
     s.doc.partialMeasurement = true;
     const auto gap = s.get(Minimum, first, second);
-    near(gap.value, 4.75, "local interval");
-    near(gap.delta[0], 4.75, "signed witness separation");
-    near(s.get(Minimum, second, first).delta[0], -4.75, "swapped witness separation");
+    checkNear(gap.value, 4.75, "local interval");
+    checkNear(gap.delta[0], 4.75, "signed witness separation");
+    checkNear(s.get(Minimum, second, first).delta[0], -4.75, "swapped witness separation");
     require(gap.note.contains("局部"), "unqualified partial result");
     reject(measureBounds(s.doc, {}));
     reject(measure(s.doc, Bounds, root));
     reject(measureBounds(s.doc, {first.node, second.node}));
     require(!validateInput(s.doc, Bounds, root, false).isEmpty(), "whole assembly accepted");
-    near(s.get(Bounds, first).bounds.span(0), 3.25, "verified local box");
+    checkNear(s.get(Bounds, first).bounds.span(0), 3.25, "verified local box");
 
     // A face with an inconsistent edge cannot establish a reliable target.
     // Its sound sibling in the same occurrence should still be measurable.
@@ -377,8 +377,8 @@ void partialDocument() {
     const Entity circle{s.doc.generation, mixed.node, rim};
     const Entity invalid{s.doc.generation, mixed.node, face};
     require(validateInput(s.doc, CenterDistance, circle, false).isEmpty(), "sound edge rejected");
-    near(s.get(Diameter, circle).value, 5.25, "sound subshape of invalid occurrence");
-    near(s.get(Bounds, branch).bounds.span(0), 11.25, "verified local subtree");
+    checkNear(s.get(Diameter, circle).value, 5.25, "sound subshape of invalid occurrence");
+    checkNear(s.get(Bounds, branch).bounds.span(0), 11.25, "verified local subtree");
     require(!validateInput(s.doc, PlaneDistance, invalid, false).isEmpty(), "invalid face selected");
     const Entity vertex{s.doc.generation, first.node, TopExp_Explorer(box, TopAbs_VERTEX).Current()};
     reject(measure(s.doc, PointPlane, vertex, invalid));
@@ -391,11 +391,11 @@ void partialDocument() {
     s.doc.nodes[first.node].geometryOmitted = true;
     reject(measure(s.doc, Bounds, first));
     reject(measure(s.doc, Bounds, branch));
-    near(s.get(Minimum, first, second).value, gap.value, "retained solids remain measurable");
+    checkNear(s.get(Minimum, first, second).value, gap.value, "retained solids remain measurable");
     s.doc.nodes[first.node].geometryOmitted = false;
     s.doc.nodes[branch.node].geometryOmitted = true;
     reject(measure(s.doc, Bounds, branch));
-    near(s.get(Bounds, first).bounds.span(0), 3.25, "sound leaf of an incomplete subtree");
+    checkNear(s.get(Bounds, first).bounds.span(0), 3.25, "sound leaf of an incomplete subtree");
 
     s.doc.sourceUnit = " ";
     reject(measure(s.doc, Diameter, circle));
@@ -417,16 +417,16 @@ void circles() {
                                                     0., 2 * std::numbers::pi, 2., 5.).Shape());
     const auto m = s.get(Diameter, arc);
     require(m.note.contains("所在圆"), "arc semantics");
-    near(m.value, 2. * circle.Radius(), "arc diameter");
-    near(s.get(Diameter, wall).value, 3.75, "cylinder diameter");
+    checkNear(m.value, 2. * circle.Radius(), "arc diameter");
+    checkNear(s.get(Diameter, wall).value, 3.75, "cylinder diameter");
     const auto forward = s.get(CenterDistance, rim, moved);
     const auto reverse = s.get(CenterDistance, moved, rim);
-    near(forward.value, std::sqrt(56.), "cross-height centers");
-    near(forward.diameterA, 2 * circle.Radius(), "first diameter");
-    near(forward.diameterB, 2 * circle.Radius(), "second diameter");
-    near(forward.delta[2], -4., "signed height");
+    checkNear(forward.value, std::sqrt(56.), "cross-height centers");
+    checkNear(forward.diameterA, 2 * circle.Radius(), "first diameter");
+    checkNear(forward.diameterB, 2 * circle.Radius(), "second diameter");
+    checkNear(forward.delta[2], -4., "signed height");
     for (int i = 0; i < 3; ++i)
-        near(reverse.delta[i], -forward.delta[i], "swapped sign");
+        checkNear(reverse.delta[i], -forward.delta[i], "swapped sign");
     reject(measure(s.doc, CenterDistance, wall, rim));
     reject(measure(s.doc, EdgeLength, rim));
     const auto ellipse = s.add(BRepBuilderAPI_MakeEdge(gp_Elips(gp::XOY(), 2., 1.)).Shape());
@@ -441,7 +441,7 @@ void circles() {
     reject(measure(s.doc, Diameter, spline));
     reject(measure(s.doc, CenterDistance, rim, spline));
     const auto tiny = s.add(BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), 1e-4)).Shape());
-    near(s.get(Diameter, tiny).value, 2e-4, "tiny circle", 1e-12);
+    checkNear(s.get(Diameter, tiny).value, 2e-4, "tiny circle", 1e-12);
 }
 
 void displayPrecision() {
@@ -461,8 +461,8 @@ void displayPrecision() {
                 break;
         }
         require(rims.size() == 2, "cylinder rims");
-        near(s.get(Diameter, rims[0]).value, 7.75, "diameter independent of mesh");
-        near(s.get(CenterDistance, rims[0], rims[1]).value, 17.625, "center distance independent of mesh");
+        checkNear(s.get(Diameter, rims[0]).value, 7.75, "diameter independent of mesh");
+        checkNear(s.get(CenterDistance, rims[0], rims[1]).value, 17.625, "center distance independent of mesh");
     }
 }
 
@@ -476,25 +476,25 @@ void planes() {
     upper.shape.Reverse();
     const auto point = s.add(BRepBuilderAPI_MakeVertex({11., 0., -3.}).Shape());
     const auto projected = s.get(PointPlane, point, xy);
-    near(projected.value, 3., "infinite-plane distance");
-    near(projected.b.X(), 11., "foot beyond boundary");
-    near(projected.b.Z(), 0., "foot height");
+    checkNear(projected.value, 3., "infinite-plane distance");
+    checkNear(projected.b.X(), 11., "foot beyond boundary");
+    checkNear(projected.b.Z(), 0., "foot height");
     const auto swapped = s.get(PointPlane, xy, point);
-    near(swapped.a.Distance(projected.b), 0., "point-plane swap keeps the foot");
-    near(projected.delta[2], 3., "point-to-foot height");
-    near(swapped.delta[2], -3., "foot-to-point height");
-    near(s.get(PlaneDistance, xy, upper).value, 5., "antiparallel spacing");
-    near(s.get(PlaneDistance, upper, xy).delta[2], -5., "swapped plane spacing");
-    near(s.get(PlaneAngle, xy, upper).value, 0., "antiparallel angle");
-    near(s.get(Minimum, xy, upper).value, std::sqrt(89.), "finite-face separation");
+    checkNear(swapped.a.Distance(projected.b), 0., "point-plane swap keeps the foot");
+    checkNear(projected.delta[2], 3., "point-to-foot height");
+    checkNear(swapped.delta[2], -3., "foot-to-point height");
+    checkNear(s.get(PlaneDistance, xy, upper).value, 5., "antiparallel spacing");
+    checkNear(s.get(PlaneDistance, upper, xy).delta[2], -5., "swapped plane spacing");
+    checkNear(s.get(PlaneAngle, xy, upper).value, 0., "antiparallel angle");
+    checkNear(s.get(Minimum, xy, upper).value, std::sqrt(89.), "finite-face separation");
     const auto slant = flat({}, gp_Dir(.5, 0., -std::sqrt(.75)));
-    near(s.get(PlaneAngle, xy, slant).value, 30., "acute angle");
+    checkNear(s.get(PlaneAngle, xy, slant).value, 30., "acute angle");
     reject(measure(s.doc, PlaneDistance, xy, slant));
     const auto low = flat({0., 0., 2.}, gp_Dir(.99e-7, 0., 1.));
     const auto high = flat({0., 0., 2.}, gp_Dir(1.01e-7, 0., 1.));
-    near(s.get(PlaneDistance, xy, low).value, 2., "parallel threshold");
+    checkNear(s.get(PlaneDistance, xy, low).value, 2., "parallel threshold");
     const auto nearParallel = flat({1e5, 0., 2.}, gp_Dir(.99e-7, 0., 1.));
-    near(s.get(PlaneDistance, xy, nearParallel).value, s.get(PlaneDistance, nearParallel, xy).value,
+    checkNear(s.get(PlaneDistance, xy, nearParallel).value, s.get(PlaneDistance, nearParallel, xy).value,
          "parallel tolerance must not break symmetry");
     reject(measure(s.doc, PlaneDistance, xy, high));
 }
@@ -508,17 +508,17 @@ void gaps() {
     const auto overlap = s.add(cube.Moved(translate(4., 2., 1.)));
     for (const auto& other : {touching, inside, overlap}) {
         const auto m = s.get(Minimum, outer, other);
-        near(m.value, 0., "touch, inclusion, or intersection");
+        checkNear(m.value, 0., "touch, inclusion, or intersection");
         require(m.note.contains("无正间隔"), "ambiguous zero semantics");
     }
-    const auto far = s.add(cube.Moved(translate(10., 0., 0.)));
-    const auto m = s.get(Minimum, outer, far);
-    near(m.a.Distance(m.b), 4., "witness points");
+    const auto distantBox = s.add(cube.Moved(translate(10., 0., 0.)));
+    const auto m = s.get(Minimum, outer, distantBox);
+    checkNear(m.a.Distance(m.b), 4., "witness points");
     const auto rim = BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), 1.5)).Shape();
     const auto a = s.add(rim);
     const auto b = s.add(rim.Moved(translate(3., 0., 0.)));
-    near(s.get(Minimum, a, b).value, 0., "tangent circles");
-    reject(measure(s.doc, Minimum, a, far));
+    checkNear(s.get(Minimum, a, b).value, 0., "tangent circles");
+    reject(measure(s.doc, Minimum, a, distantBox));
     TopoDS_Solid invalid;
     BRep_Builder{}.MakeSolid(invalid);
     const auto bad = s.add(invalid);
@@ -536,7 +536,7 @@ void gaps() {
     require(!validateInput(s.doc,Minimum,wrappedFace,false).isEmpty(),"face in compound accepted as solid");
     reject(measure(s.doc,Minimum,wrappedEdge,wrappedFace));
     const auto wrappedSolid = s.add(wrap(wrap(cube)));
-    near(s.get(Minimum,wrappedSolid,far).value,4.,"wrapped solid");
+    checkNear(s.get(Minimum,wrappedSolid,distantBox).value,4.,"wrapped solid");
 }
 } // namespace
 

@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "core/LocalPath.h"
 #include "cad/Demo.h"
 #include "app/AssemblyPanel.h"
 #include "app/ClipPanel.h"
@@ -45,7 +46,7 @@ QStringList droppedFiles(const QMimeData* mime) {
     for (const auto& url : mime->urls()) {
         if (!url.isLocalFile() || !url.host().isEmpty()) return {};
         const auto file = url.toLocalFile();
-        if (file.isEmpty() || file.startsWith("//")) return {};
+        if (!isLocalPath(file)) return {};
         paths << file;
     }
     return paths;
@@ -57,7 +58,7 @@ MainWindow::MainWindow(OpenQueue::Loader loader, MemoryReader memory)
 MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     : windows_(std::move(windows)), viewport_(new Viewport(this)) {
     setAcceptDrops(true);
-    // The OCCT surface has its own native NSView. Explicitly register it as
+    // The OCCT surface has its own native child. Explicitly register it as
     // a drop site as well as the surrounding Qt window.
     viewport_->setAcceptDrops(true);
     viewport_->installEventFilter(this);
@@ -184,7 +185,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     auto* select = createModeButton(bar);
     select->setObjectName("selectButton");
     select->setText(tr("选择"));
-    select->setToolTip(tr("选择单个实体或结构，按住 ⌘ 可多选。右键可隐藏或设置透明，右键拖动平移。"));
+    select->setToolTip(tr("选择单个实体或结构，按住 %1 可多选。右键可隐藏或设置透明，右键拖动平移。").arg(multiSelectKey));
     select->setIcon(QIcon(new SelectionIcon));
     select->setCheckable(true);
     select->setChecked(true);
@@ -354,7 +355,11 @@ void MainWindow::updateSelection() {
         || hover.snap != selected.snap || hover.parameter != selected.parameter || !hover.shape.IsSame(selected.shape));
     const auto& pick = preview ? hover : selected;
     if (!pick.valid()) {
+#ifdef Q_OS_WIN
+        selection_->setText(tr("中键或 Alt 拖动旋转    右键或 Shift+Alt 拖动平移    滚轮缩放    F 适应"));
+#else
         selection_->setText(tr("中键或 ⌥ 拖动旋转    右键或 ⇧⌥ 拖动平移    滚轮缩放    F 适应"));
+#endif
         return;
     }
     auto label = preview ? tr("悬停") : tr("已选");
@@ -473,6 +478,10 @@ QString MainWindow::saveTarget(bool glb, bool& overwrite) {
     dialog.selectFile(name + (glb ? (partial ? tr("_部分模型.glb") : tr("_模型.glb")) : tr("_视图.png")));
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return {};
     const auto path = dialog.selectedFiles().first();
+    if (!isLocalPath(path)) {
+        QMessageBox::warning(this, tr("无法保存"), tr("请选择本地文件。"));
+        return {};
+    }
     const QFileInfo target(path);
     if (target.exists() && windows_->isSource(target)) {
         QMessageBox::warning(this,tr("无法保存"),tr("请勿覆盖已打开或等待读取的源模型。"));

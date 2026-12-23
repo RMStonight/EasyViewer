@@ -24,7 +24,7 @@ namespace {
 void check(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
 }
-void near(double a, double b) { check(std::abs(a-b) < 1.e-5, "value mismatch"); }
+void checkNear(double a, double b) { check(std::abs(a-b) < 1.e-5, "value mismatch"); }
 
 void inspect(const QString& path) {
     QElapsedTimer timer;
@@ -120,7 +120,7 @@ void planarContact() {
     check(part.surfaces==1 && !part.approximate && !part.omitted,"planar rail from signed offsets");
     GProp_GProps props;
     BRepGProp::SurfaceProperties(part.shape,props);
-    near(props.Mass(),600.);
+    checkNear(props.Mass(),600.);
     nodes[30].values[12]=-.001;
     const auto reversed=g.build({7},{});
     check(reversed.approximate+reversed.omitted==1,"wrong rolling contact promoted");
@@ -142,7 +142,7 @@ void originalSurfaces() {
     check(sheet.surfaces==1 && !sheet.approximate && !sheet.omitted, "exact plane UV trim");
     GProp_GProps props;
     BRepGProp::SurfaceProperties(sheet.shape,props);
-    near(props.Mass(),700.);
+    checkNear(props.Mass(),700.);
     // Non-analytic chart samples permit display, never finite-face picks.
     nodes[25]={38,{0,0,0,0,0,0,'+',9,9,28}};
     nodes[28]={40,{0,0,3,.001,0,0,0,0,0,0,.015,-.005,0,.03,0,0}};
@@ -159,7 +159,7 @@ void originalSurfaces() {
     const auto ring=g.build({7},{});
     check(ring.surfaces==1 && !ring.approximate && ring.original.Extent()==1, "closed torus");
     BRepGProp::SurfaceProperties(ring.shape,props);
-    near(props.Mass(),4.*std::numbers::pi*std::numbers::pi*20.*3.);
+    checkNear(props.Mass(),4.*std::numbers::pi*std::numbers::pi*20.*3.);
     // Opposing round rims have independent parameter origins. Moving a
     // seam must preserve the complete area without adding a source vertex.
     nodes[7].values[5]=8;
@@ -173,7 +173,7 @@ void originalSurfaces() {
     const auto band=g.build({7},{});
     check(band.surfaces==1 && !band.approximate, "repositioned cylinder seam");
     BRepGProp::SurfaceProperties(band.shape,props);
-    near(props.Mass(),2.*std::numbers::pi*20.*10.);
+    checkNear(props.Mass(),2.*std::numbers::pi*20.*10.);
     for (TopTools_MapOfShape::Iterator it(band.original); it.More(); it.Next())
         check(it.Key().ShapeType()!=TopAbs_VERTEX, "cylinder seam marked as a source point");
     // A vertex-free loop cannot be a short arc even if its endpoints
@@ -203,7 +203,7 @@ void synthetic() {
         check(part.surfaces == 1 && !part.omitted && !part.approximate, "closed face trims");
         GProp_GProps props;
         BRepGProp::SurfaceProperties(part.shape,props);
-        near(props.Mass(),600.);
+        checkNear(props.Mass(),600.);
         int vertices = 0;
         for (TopTools_MapOfShape::Iterator it(part.original); it.More(); it.Next())
             vertices += it.Key().ShapeType() == TopAbs_VERTEX;
@@ -241,7 +241,7 @@ void synthetic() {
     write(xtSample());
     const auto automatic=importModel(path,1).document;
     check(automatic && automatic->sourceUnit=="m" && automatic->internalUnit=="mm","default X_T metres");
-    near(measureBounds(*automatic,{}).bounds.span(0),30.);
+    checkNear(measureBounds(*automatic,{}).bounds.span(0),30.);
     check(importXt(path,1,0.).code==ImportError::UnitUnknown,"invalid source unit");
     check(importXt(path,1,1.,[]{return true;}).cancelled,"cancelled");
     for (double factor : {1000.,1.,25.4}) {
@@ -252,11 +252,11 @@ void synthetic() {
               && d.sourceFormat=="X_T" && d.displayFaceCount==1 && d.displayTriangleCount==1,"sheet metadata");
         const auto m=measureBounds(d,{});
         check(m.ok(),"world bounds");
-        near(m.bounds.min[0],.1*factor);
-        near(m.bounds.min[1],.2*factor);
-        near(m.bounds.min[2],.3*factor);
-        near(m.bounds.span(0),.03*factor);
-        near(m.bounds.span(1),.04*factor);
+        checkNear(m.bounds.min[0],.1*factor);
+        checkNear(m.bounds.min[1],.2*factor);
+        checkNear(m.bounds.min[2],.3*factor);
+        checkNear(m.bounds.span(0),.03*factor);
+        checkNear(m.bounds.span(1),.04*factor);
         double perimeter=0;
         const auto& part=d.nodes[1];
         for (TopExp_Explorer it(part.shape,TopAbs_EDGE);it.More();it.Next()) {
@@ -264,15 +264,15 @@ void synthetic() {
             check(length.ok(),qPrintable(length.error));
             perimeter+=length.value;
         }
-        near(perimeter,.12*factor);
+        checkNear(perimeter,.12*factor);
     }
     inspect(path);
     write(xtSample().replace("1 0 0 0 1 0 0 0 1 .1 .2 .3 1 1 ?", "0 -1 0 1 0 0 0 0 1 .1 .2 .3 1 3 ?"));
     const auto rotated=importXt(path,8,1000.).document;
     check(bool(rotated),"rotation");
     auto b=measureBounds(*rotated,{}).bounds;
-    near(b.min[0],60.);
-    near(b.max[1],230.);
+    checkNear(b.min[0],60.);
+    checkNear(b.max[1],230.);
     // A reversed, seamless ring cuts a real hole in the sheet. No seam
     // vertex may appear among the three source vertices.
     auto hole = xtSample().replace("8 8 0 13 7 0","8 8 0 13 7 28");
@@ -290,7 +290,7 @@ void synthetic() {
     const auto& part = plate.document->nodes.at(1);
     GProp_GProps props;
     BRepGProp::SurfaceProperties(part.shape,props);
-    near(props.Mass(),600.-9.*std::numbers::pi);
+    checkNear(props.Mass(),600.-9.*std::numbers::pi);
     int points=0;
     for (TopTools_MapOfShape::Iterator it(*part.measurementGeometry); it.More(); it.Next())
         points+=it.Key().ShapeType()==TopAbs_VERTEX;
@@ -305,7 +305,7 @@ void synthetic() {
     const auto shared=importXt(path,10,1000.).document;
     check(shared && shared->nodes.size()==3 && shared->nodes[1].id!=shared->nodes[2].id &&
           shared->nodes[1].definitionId==shared->nodes[2].definitionId,"repeated instance");
-    near(measureBounds(*shared,{}).bounds.span(0),430.);
+    checkNear(measureBounds(*shared,{}).bounds.span(0),430.);
     inspect(path);
     // A 30 mm edge far from the definition's origin collapses if its world
     // coordinates go directly into the GLB float32 buffer.

@@ -4,16 +4,31 @@
 #include <QFile>
 #include <QFileOpenEvent>
 #include <QTimer>
+#ifdef Q_OS_WIN
+#include <cstdlib>
+#endif
 #include <utility>
 
 namespace {
-// Only the staged application carries its own OCCT data. Apply the same
-// layout as the installed OCCT env.sh, scoped to this process.
+// Deployed OCCT data is relative to the executable, independent of the
+// launch directory. Keep all resource overrides local to the process.
 void locateResources() {
+#ifdef Q_OS_WIN
+    const auto local = QCoreApplication::applicationDirPath() + "/occt";
+    const auto root = QDir(local).exists() ? local : qEnvironmentVariable("CSF_OCCTResourcePath");
+    if (root.isEmpty()) return;
+    const QDir data(root);
+#else
     const QDir data(QCoreApplication::applicationDirPath() + "/../Resources/occt");
+#endif
     if (!data.exists()) return;
     const auto set = [&](const char* key, const char* suffix){
-        qputenv(key,QFile::encodeName(QDir::cleanPath(data.filePath(suffix))));
+        const auto path = QDir::cleanPath(data.filePath(suffix));
+#ifdef Q_OS_WIN
+        _wputenv_s(QString::fromLatin1(key).toStdWString().c_str(), path.toStdWString().c_str());
+#else
+        qputenv(key, QFile::encodeName(path));
+#endif
     };
     set("CSF_OCCTResourcePath",".");
     for (const auto key : {"CSF_StandardDefaults","CSF_PluginDefaults","CSF_XCAFDefaults","CSF_StandardLiteDefaults"})
@@ -25,6 +40,9 @@ void locateResources() {
     set("CSF_XSMessage","XSMessage");
     set("CSF_SHMessage","SHMessage");
     set("CSF_MIGRATION_TYPES","StdResource/MigrationSheet.txt");
+#ifdef Q_OS_WIN
+    set("CSF_UnitsDefinition","UnitsAPI/Units.dat");
+#endif
 }
 }
 

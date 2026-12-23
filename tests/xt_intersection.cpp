@@ -134,7 +134,7 @@ int main() {
 
     // Internal tangency. The contact and opposite generator alone fit
     // two arcs, so an interior guide is needed to identify the branch.
-    const Handle(Geom_Surface) small = new Geom_CylindricalSurface(gp_Ax3(),2.);
+    const Handle(Geom_Surface) innerCylinder = new Geom_CylindricalSurface(gp_Ax3(),2.);
     const Handle(Geom_Surface) large = new Geom_CylindricalSurface(gp_Ax3({-3.,0.,0.},gp::DY()),5.);
     for (double sy : {-1.,1.}) for (double sz : {-1.,1.}) {
         QVector<gp_Pnt> path;
@@ -143,7 +143,7 @@ int main() {
             const double x = 2.*std::cos(angle);
             path.append({x,sy*2.*std::sin(angle),sz*std::sqrt(25.-(x+3.)*(x+3.))});
         }
-        const auto e = exactIntersection(small,large,path,false,.03);
+        const auto e = exactIntersection(innerCylinder,large,path,false,.03);
         checkEdge(e,path,GeomAbs_BSplineCurve);
         const BRepAdaptor_Curve c(e);
         check(c.IsRational() && c.Degree() == 4);
@@ -153,11 +153,11 @@ int main() {
             check(std::abs(std::hypot(p.X(),p.Y())-2.) < 1.e-9);
             check(std::abs(std::hypot(p.X()+3.,p.Z())-5.) < 1.e-9);
         }
-        check(exactIntersection(small,large,{path.front(),path.back()},false,10.).IsNull());
+        check(exactIntersection(innerCylinder,large,{path.front(),path.back()},false,10.).IsNull());
         std::reverse(path.begin(),path.end());
-        checkEdge(exactIntersection(large,small,path,false,.03),path,GeomAbs_BSplineCurve);
+        checkEdge(exactIntersection(large,innerCylinder,path,false,.03),path,GeomAbs_BSplineCurve);
         path[3].SetY(-path[3].Y());
-        check(exactIntersection(small,large,path,false,10.).IsNull());
+        check(exactIntersection(innerCylinder,large,path,false,10.).IsNull());
     }
 
     // A meridian circle rotated about Z and a native torus give the

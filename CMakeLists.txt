@@ -1,7 +1,20 @@
 cmake_minimum_required(VERSION 3.24)
-project(EasyViewer VERSION 0.1.10 LANGUAGES CXX OBJCXX)
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    message(FATAL_ERROR "This build targets macOS.")
+project(EasyViewer VERSION 0.1.10 LANGUAGES CXX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    enable_language(OBJCXX)
+    set(native_memory src/platform/macos/Memory.cpp)
+    set(native_view src/platform/macos/CocoaBridge.mm)
+    set(native_view_libs "-framework AppKit")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "Use the win11 preset with 64-bit MSVC, Qt and OCCT.")
+    endif()
+    enable_language(RC)
+    set(native_memory src/platform/windows/Memory.cpp)
+    set(native_view src/platform/windows/WinView.cpp)
+    set(native_view_libs user32 gdi32 opengl32)
+else()
+    message(FATAL_ERROR "Supported build targets are macOS and Windows.")
 endif()
 foreach(lang CXX OBJCXX)
     set(CMAKE_${lang}_STANDARD 20)
@@ -9,18 +22,27 @@ foreach(lang CXX OBJCXX)
     set(CMAKE_${lang}_EXTENSIONS OFF)
 endforeach()
 include(CTest)
-find_package(Qt6 CONFIG REQUIRED COMPONENTS Core Gui Widgets)
+# PNG / GLB staging uses QTemporaryFile::renameOverwrite (Qt 6.11+).
+find_package(Qt6 6.11 CONFIG REQUIRED COMPONENTS Core Gui Widgets)
 if(BUILD_TESTING)
     find_package(Qt6 CONFIG REQUIRED COMPONENTS Test)
 endif()
 qt_standard_project_setup()
 include(cmake/OCCT.cmake)
 message(STATUS "Qt ${Qt6_VERSION} from ${Qt6_DIR}, host ${CMAKE_HOST_SYSTEM_PROCESSOR}")
-add_compile_options(-Wall -Wextra -Wpedantic)
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/Zc:__cplusplus;/W4>")
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
 
-add_library(rcv_core STATIC src/core/OpenQueue.cpp src/core/ImportBudget.cpp src/platform/macos/Memory.cpp)
+add_library(rcv_core STATIC src/core/OpenQueue.cpp src/core/ImportBudget.cpp ${native_memory})
 target_include_directories(rcv_core PUBLIC src)
 target_link_libraries(rcv_core PUBLIC Qt6::Core)
+if(WIN32)
+    target_link_libraries(rcv_core PRIVATE psapi)
+endif()
 
 add_library(rcv_cad STATIC src/cad/Demo.cpp src/cad/StepImport.cpp src/cad/Measure.cpp
     src/cad/BodySelection.cpp src/cad/CurveExtrema.cpp src/cad/Construction.cpp src/cad/XtReader.cpp src/cad/XtImport.cpp
@@ -28,26 +50,33 @@ add_library(rcv_cad STATIC src/cad/Demo.cpp src/cad/StepImport.cpp src/cad/Measu
     src/cad/Import.cpp src/cad/OtherImport.cpp src/cad/GlbImport.cpp src/cad/GlbExport.cpp)
 target_link_libraries(rcv_cad PUBLIC rcv_core rcv_occt_geometry rcv_occt_exchange)
 
-add_library(rcv_view STATIC src/view/Viewport.cpp src/view/PinLayer.cpp src/platform/macos/CocoaBridge.mm)
-target_link_libraries(rcv_view PUBLIC rcv_cad Qt6::Widgets PRIVATE rcv_occt_view "-framework AppKit")
+add_library(rcv_view STATIC src/view/Viewport.cpp src/view/PinLayer.cpp ${native_view})
+target_link_libraries(rcv_view PUBLIC rcv_cad Qt6::Widgets PRIVATE rcv_occt_view ${native_view_libs})
 
 add_library(rcv_ui STATIC src/app/MainWindow.cpp src/app/ModelWindows.cpp src/app/AssemblyPanel.cpp src/app/MeasurePanel.cpp
     src/app/ClipPanel.cpp src/app/PngExport.cpp)
 target_link_libraries(rcv_ui PUBLIC rcv_view)
-# Use the supplied multi-resolution artwork as-is. The vector master lives beside it.
-set(icon "${PROJECT_SOURCE_DIR}/resources/macos/${PROJECT_NAME}.icns")
-add_custom_target(inspect_icon
-    COMMAND /usr/bin/iconutil -c iconset -o "${PROJECT_BINARY_DIR}/${PROJECT_NAME}.iconset" "${icon}"
-    DEPENDS "${icon}" VERBATIM)
-set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-qt_add_executable(${PROJECT_NAME} MACOSX_BUNDLE src/app/main.cpp "${icon}")
-set_target_properties(${PROJECT_NAME} PROPERTIES
-    MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/resources/macos/Info.plist.in"
-    MACOSX_BUNDLE_BUNDLE_NAME "${PROJECT_NAME}"
-    MACOSX_BUNDLE_ICON_FILE "${PROJECT_NAME}.icns"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.easyviewer.app"
-    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+if(APPLE)
+    set(icon "${PROJECT_SOURCE_DIR}/resources/macos/${PROJECT_NAME}.icns")
+    add_custom_target(inspect_icon
+        COMMAND /usr/bin/iconutil -c iconset -o "${PROJECT_BINARY_DIR}/${PROJECT_NAME}.iconset" "${icon}"
+        DEPENDS "${icon}" VERBATIM)
+    set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    qt_add_executable(${PROJECT_NAME} MACOSX_BUNDLE src/app/main.cpp "${icon}")
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/resources/macos/Info.plist.in"
+        MACOSX_BUNDLE_BUNDLE_NAME "${PROJECT_NAME}"
+        MACOSX_BUNDLE_ICON_FILE "${PROJECT_NAME}.icns"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.easyviewer.app"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+else()
+    configure_file(resources/windows/EasyViewer.rc.in EasyViewer.rc @ONLY)
+    qt_add_executable(${PROJECT_NAME} WIN32 src/app/main.cpp
+        "${PROJECT_BINARY_DIR}/EasyViewer.rc" resources/windows/EasyViewer.manifest)
+    # RC looks up the icon via its include path even in a non-ASCII checkout.
+    target_include_directories(${PROJECT_NAME} PRIVATE resources/windows)
+endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE rcv_ui)
 
 if(BUILD_TESTING)
@@ -60,6 +89,9 @@ if(BUILD_TESTING)
     target_compile_definitions(rcv_probe PRIVATE
         RCV_BUILD_ID="${PROJECT_NAME}-${PROJECT_VERSION}-$<CONFIG>-qt${Qt6_VERSION}-occt${RCV_OCCT_VERSION}")
     find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
+    if(WIN32 AND NOT Python3_Interpreter_FOUND)
+        message(FATAL_ERROR "Windows validation needs Python 3.9+ for numeric and GLB checks.")
+    endif()
     foreach(kind other_import glb_import glb_export xt_reader xt_import xt_splines curve_extrema xt_intersection xt_polar xt_blend)
         add_executable(rcv_${kind}_tests tests/${kind}.cpp)
         target_link_libraries(rcv_${kind}_tests PRIVATE rcv_cad)
@@ -120,10 +152,14 @@ if(BUILD_TESTING)
     add_test(NAME camera COMMAND rcv_camera_tests)
 endif()
 
-option(RCV_GUI_TESTS "Run native GUI tests under CTest (requires a logged-in Mac)" OFF)
+option(RCV_GUI_TESTS "Run native GUI tests under CTest (requires an interactive desktop)" OFF)
 if(BUILD_TESTING)
-    add_executable(rcv_bench tests/bench.cpp tests/CocoaBenchPool.mm)
-    target_link_libraries(rcv_bench PRIVATE rcv_ui Qt6::Test "-framework Foundation")
+    add_executable(rcv_bench tests/bench.cpp)
+    target_link_libraries(rcv_bench PRIVATE rcv_ui Qt6::Test)
+    if(APPLE)
+        target_sources(rcv_bench PRIVATE tests/CocoaBenchPool.mm)
+        target_link_libraries(rcv_bench PRIVATE "-framework Foundation")
+    endif()
     target_compile_definitions(rcv_bench PRIVATE RCV_BUILD_ID="${PROJECT_NAME}-${PROJECT_VERSION}-$<CONFIG>")
     add_executable(rcv_gui_tests tests/gui.cpp)
     add_executable(rcv_occlusion_tests tests/occlusion.cpp)
@@ -136,4 +172,22 @@ if(BUILD_TESTING)
         add_test(NAME occlusion COMMAND rcv_occlusion_tests)
         set_tests_properties(viewport occlusion PROPERTIES LABELS gui TIMEOUT 120)
     endif()
+endif()
+
+if(WIN32)
+    include(cmake/Windows.cmake)
+endif()
+
+# Optional, generated locally. Neither the generator nor its STEP file
+# belongs in the app, and it must not replace any of the QA fixtures.
+if(BUILD_TESTING)
+    rcv_toolkits(example TKFillet TKBO)
+    add_executable(bearing_example EXCLUDE_FROM_ALL examples/BearingAssembly.cpp)
+    target_include_directories(bearing_example PRIVATE src)
+    target_link_libraries(bearing_example PRIVATE Qt6::Core rcv_occt_geometry rcv_occt_exchange rcv_occt_example)
+    set(bearing "${PROJECT_BINARY_DIR}/BearingAssembly.step")
+    add_custom_command(OUTPUT "${bearing}"
+        COMMAND ${runtime_command} "$<TARGET_FILE:bearing_example>" "${bearing}"
+        VERBATIM)
+    add_custom_target(bearing_demo DEPENDS "${bearing}")
 endif()

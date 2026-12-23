@@ -19,7 +19,7 @@ QString check(const MemorySample& memory, quint64 estimate, const QString& opera
         return QStringLiteral("无法获取系统内存信息，已暂停%1。请稍后重试。").arg(operation);
 
     // Leave room for other applications, and do not let a collection of
-    // models occupy most of RAM even if macOS starts compressing or paging.
+    // models occupy most of RAM even if the OS starts compressing or paging.
     const auto cap = memory.physical - memory.physical / 4;
     const auto reserve = std::clamp<quint64>(memory.physical / 32, 256 * MiB, 1024 * MiB);
     const auto budget = std::min(memory.available - std::min(memory.available, reserve),

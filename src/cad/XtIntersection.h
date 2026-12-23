@@ -278,17 +278,17 @@ inline bool onCylinder(const gp_Cylinder& cylinder, const TColgp_Array1OfPnt& po
 // y²=t(2r-t), z²=t(2R-t). With k=r/R, D=(1+u²)²-k(1-u²)², take t=8r u²/D.
 // The four sign choices on [0,1] each give one arc from the contact point
 // to the opposite generator. The chart must identify exactly one of them.
-inline Curves tangentCylinders(gp_Cylinder small, gp_Cylinder large) {
-    if (small.Radius() > large.Radius()) std::swap(small,large);
-    const double r = small.Radius(), R = large.Radius(), d = R-r;
+inline Curves tangentCylinders(gp_Cylinder inner, gp_Cylinder large) {
+    if (inner.Radius() > large.Radius()) std::swap(inner,large);
+    const double r = inner.Radius(), R = large.Radius(), d = R-r;
     if (!(r > trimTolerance && d > trimTolerance)) return {};
-    const gp_Vec a(small.Axis().Direction()), b(large.Axis().Direction());
-    const gp_Vec offset(large.Location(),small.Location());
+    const gp_Vec a(inner.Axis().Direction()), b(large.Axis().Direction());
+    const gp_Vec offset(large.Location(),inner.Location());
     if (!(std::abs(a.Dot(b))*(offset.Magnitude()+2.*R) < 1.e-10)) return {};
     auto normal = a.Crossed(b).Normalized();
     if (offset.Dot(normal) < 0.) normal.Reverse();
     if (std::abs(offset.Dot(normal)-d) > 1.e-10) return {};
-    const auto contact = small.Location().Translated(normal*r - a*offset.Dot(a));
+    const auto contact = inner.Location().Translated(normal*r - a*offset.Dot(a));
     const double k = r/R;
     const std::array<double,5> denom{1.-k,0.,2.+2.*k,0.,1.-k};
     Curves result;
@@ -311,7 +311,7 @@ inline Curves tangentCylinders(gp_Cylinder small, gp_Cylinder large) {
             weights(i+1) = weight;
             poles(i+1) = contact.Translated(shift/weight);
         }
-        if (!onCylinder(small,poles,weights) || !onCylinder(large,poles,weights)) return {};
+        if (!onCylinder(inner,poles,weights) || !onCylinder(large,poles,weights)) return {};
         result.append(new Geom_BSplineCurve(poles,weights,knots,mult,4));
     }
     return result;
@@ -392,13 +392,13 @@ struct Implicit {
         const double ratio = scale/major;
         return {residual+4.*roundoff*scale*(1.+ratio*ratio),1.+2.*ratio*ratio};
     }
-    static std::optional<Implicit> from(const GeomAdaptor_Surface& s, const gp_Pnt& near) {
+    static std::optional<Implicit> from(const GeomAdaptor_Surface& s, const gp_Pnt& referencePoint) {
         if (s.GetType() == GeomAbs_Plane)
             return Implicit{s.Plane().Location(),gp_Vec(s.Plane().Axis().Direction()),0.,0.,0.,true};
         if (s.GetType() == GeomAbs_Cylinder) {
             const auto c = s.Cylinder();
             const gp_Vec d(c.Axis().Direction());
-            return Implicit{c.Location().Translated(d*gp_Vec(c.Location(),near).Dot(d)),d,1.,c.Radius()};
+            return Implicit{c.Location().Translated(d*gp_Vec(c.Location(),referencePoint).Dot(d)),d,1.,c.Radius()};
         }
         if (s.GetType() == GeomAbs_Cone) {
             const auto c = s.Cone();

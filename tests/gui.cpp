@@ -33,7 +33,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <thread>
-#include "platform/macos/CocoaBridge.h"
+#include "platform/NativeView.h"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -106,9 +106,9 @@ bool matches(const Hit& p, const gp_Pnt& expected) {
 }
 bool atOrientation(Viewport* v, Orientation orientation) {
     const auto actual = v->camera(), expected = frame(orientation);
-    const auto near = [](double a, double b) { return std::abs(a - b) < 1.e-10; };
-    return std::ranges::equal(actual.eye, expected.eye, near)
-        && std::ranges::equal(actual.up, expected.up, near);
+    const auto closeEnough = [](double a, double b) { return std::abs(a - b) < 1.e-10; };
+    return std::ranges::equal(actual.eye, expected.eye, closeEnough)
+        && std::ranges::equal(actual.up, expected.up, closeEnough);
 }
 void saveFrame(const QImage& image, const QString& name) {
     auto folder = qEnvironmentVariable("RCV_TEST_IMAGES");
@@ -154,6 +154,14 @@ private slots:
         wheel({}, {0,-120}, Qt::NoScrollPhase);
         QVERIFY(std::abs(span() - initial) <= 2.);
 
+#ifdef Q_OS_WIN
+        const auto origin = v->project(a);
+        wheel({}, {60,0}, Qt::NoScrollPhase);
+        QVERIFY(QLineF(origin + QPointF(30,0),v->project(a)).length() <= 2.);
+        wheel({}, {-60,0}, Qt::NoScrollPhase);
+        QVERIFY(QLineF(origin,v->project(a)).length() <= 2.);
+        QVERIFY(std::abs(span() - initial) <= 2.);
+#endif
         const auto before = v->project(a);
         wheel({}, {}, Qt::ScrollBegin);
         wheel({18,-24}, {36,-48}, Qt::ScrollUpdate);
@@ -194,6 +202,8 @@ private slots:
         QVERIFY(std::abs(span() - beforePinch * 1.25) <= 2.);
     }
     void nativeView() {
+        QVERIFY(!wrapView(0));
+        QVERIFY(backingSize(0).isEmpty());
         MainWindow w;
         w.resize(960,700);
         auto* v = w.viewport();
@@ -203,6 +213,10 @@ private slots:
         QTRY_VERIFY(v->ready());
         qInfo() << QApplication::platformName() << "screens" << QApplication::screens().size()
                 << v->diagnostic();
+#ifdef Q_OS_WIN
+        QCOMPARE(QApplication::platformName(), QStringLiteral("windows"));
+        QVERIFY(v->windowFlags().testFlag(Qt::MSWindowsOwnDC));
+#endif
         for (auto orientation : {Orientation::Front, Orientation::Back, Orientation::Left,
                                  Orientation::Right, Orientation::Top, Orientation::Bottom, Orientation::Iso}) {
             v->setOrientation(orientation);
@@ -259,8 +273,13 @@ private slots:
             QTest::qWait(250);
             qInfo() << "Screen" << (i % screens.size()) << v->diagnostic();
             auto map = v->pixelMap();
-            // Cocoa may round a 0.5-point frame to a full backing pixel.
             QCOMPARE(QSize(map.pixelWidth, map.pixelHeight), backingSize(v->internalWinId()));
+#ifdef Q_OS_WIN
+            // The two edges of a fractional-DPI window can round independently.
+            const auto dpr = v->devicePixelRatioF();
+            QVERIFY(std::abs(map.pixelWidth - map.logicalWidth * dpr) <= 1.);
+            QVERIFY(std::abs(map.pixelHeight - map.logicalHeight * dpr) <= 1.);
+#endif
             v->clearSelection();
             double worst = 0;
             for (double factor : {1., .65, 1.6}) {

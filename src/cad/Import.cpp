@@ -1,4 +1,5 @@
 #include "cad/Import.h"
+#include "core/LocalPath.h"
 #include "cad/GlbImport.h"
 #include "cad/OtherImport.h"
 #include "cad/XtImport.h"
@@ -42,7 +43,7 @@ ImportResult SessionImporter::operator()(const QString& path, quint64 generation
                                          const std::function<void(QString)>& progress) {
     const QFileInfo info(path);
     const auto suffix = info.suffix().toLower();
-    if ((suffix != "step" && suffix != "stp") || path.startsWith("//") || path.contains(QChar::Null)
+    if ((suffix != "step" && suffix != "stp") || !isLocalPath(path)
         || !info.isFile() || info.size() < minimumBytes_)
         return importModel(path, generation, cancelled, progress);
 

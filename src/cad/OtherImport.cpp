@@ -1,5 +1,6 @@
 #include "cad/OtherImport.h"
 #include "cad/BodySelection.h"
+#include "core/LocalPath.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -23,6 +24,11 @@
 
 #include <bit>
 #include <cmath>
+#ifdef Q_OS_WIN
+#include <IGESFile_Read.hxx>
+#include <cstdio>
+#include <share.h>
+#endif
 
 namespace rcv {
 namespace {
@@ -67,18 +73,52 @@ QString igesUnit(const IGESData_GlobalSection& header) {
     return QString::fromLatin1(UnitsMethods::DumpLengthUnit(static_cast<UnitsMethods_LengthUnit>(flag)));
 }
 
-TopoDS_Shape readIges(QFile& file, Document& doc, Progress& job, Bnd_Box& box) {
+// OCCT 7.9.3's IGES parser reopens its input by name. Keep a read handle
+// throughout validation and transfer, without writing a temporary model.
+bool openIges(QFile& file, QByteArray& source) {
+    constexpr auto mode = QIODevice::ReadOnly | QIODevice::Unbuffered;
+#ifdef Q_OS_WIN
+    const auto path = nativeLocalPath(file.fileName());
+    auto* input = _wfsopen(path.toStdWString().c_str(), L"rb", _SH_DENYWR);
+    if (!input) return false;
+    if (!file.open(input, mode, QFileDevice::AutoCloseHandle)) {
+        std::fclose(input);
+        return false;
+    }
+    source = path.toUtf8(); // OSD_OpenFile converts UTF-8 to UTF-16 on Windows.
+#else
+    if (!file.open(mode)) return false;
+    source = QByteArray("/dev/fd/") + QByteArray::number(file.handle());
+#endif
+    return true;
+}
+
+bool loadIgesModel(IGESControl_Reader& reader, QByteArray& source) {
+#ifdef Q_OS_WIN
+    // IGESSelect_WorkLibrary::ReadFile logs the source path on errors.
+    // Call its parser and initialise the same session under a neutral name.
+    const auto session = reader.WS();
+    const auto protocol = Handle(IGESData_Protocol)::DownCast(session->Protocol());
+    Handle(IGESData_IGESModel) model = new IGESData_IGESModel;
+    if (protocol.IsNull() || IGESFile_Read(source.data(), model, protocol) != 0) return false;
+    session->SetModel(model);
+    session->SetLoadedFile("model.igs");
+    session->InitTransferReader(4);
+    return true;
+#else
+    return reader.ReadFile(source.constData()) == IFSelect_RetDone;
+#endif
+}
+
+TopoDS_Shape readIges(QFile& file, QByteArray& source, Document& doc, Progress& job, Bnd_Box& box) {
     const auto first = file.read(80);
     if (first.size() != 80 || first.at(72) != 'S' || file.size() < 160 || !file.seek(file.size() - 96)
         || !file.readAll().trimmed().right(8).startsWith('T') || !file.seek(0))
         throw Failure{ImportError::InvalidInput, "IGES 缺少起始或终止记录，请检查文件。"};
 
-    // OCCT 7.9.3 IGES requires ReadFile. The macOS descriptor alias keeps the
-    // opened input, without copying it or passing the actual path to OCCT.
     IGESControl_Reader reader;
     reader.SetReadVisible(false);
-    const auto alias = QByteArray("/dev/fd/") + QByteArray::number(file.handle());
-    if (reader.ReadFile(alias.constData()) != IFSelect_RetDone || reader.IGESModel().IsNull())
+    if (!loadIgesModel(reader, source) || reader.IGESModel().IsNull())
         throw Failure{ImportError::InvalidInput, "IGES 解析失败，请检查源文件。"};
     job.check();
     const auto model = reader.IGESModel();
@@ -284,8 +324,9 @@ ImportResult load(const QString& path, quint64 generation, std::optional<double>
         if (stlScale ? ext != "stl" : (ext != "igs" && ext != "iges"))
             throw Failure{ImportError::UnsupportedFormat, "文件后缀与导入类型不符。"};
         QFile file(path);
-        if (path.contains(QChar::Null) || path.startsWith("//") || !info.isFile()
-            || !file.open(stlScale ? QIODevice::ReadOnly : QIODevice::ReadOnly | QIODevice::Unbuffered))
+        QByteArray igesSource;
+        if (!isLocalPath(path) || !info.isFile()
+            || !(stlScale ? file.open(QIODevice::ReadOnly) : openIges(file, igesSource)))
             throw Failure{ImportError::InvalidInput, "无法读取文件，请检查本地路径与权限。"};
         if (!file.size()) throw Failure{ImportError::EmptyModel, "文件为空，请重新导出。"};
         auto doc = std::make_shared<Document>();
@@ -297,7 +338,7 @@ ImportResult load(const QString& path, quint64 generation, std::optional<double>
         root.id = root.definitionId = "1";
         root.name = info.completeBaseName();
         root.shape = stlScale ? readStl(file, *doc, *job, box, *stlScale)
-                              : readIges(file, *doc, *job, box);
+                              : readIges(file, igesSource, *doc, *job, box);
         job->check();
         if (box.IsVoid() || box.IsOpen())
             throw Failure{ImportError::UnsupportedGeometry, "模型为空或无界。"};
