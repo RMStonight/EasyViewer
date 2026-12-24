@@ -1,6 +1,21 @@
 #include "core/ImportBudget.h"
 
 #include <mach/mach.h>
+#include <sys/sysctl.h>
+#include <dispatch/dispatch.h>
+
+rcv::Pressure rcv::systemPressure() {
+    int v = 0;
+    size_t size = sizeof(v);
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &v, &size, nullptr, 0))
+        return Pressure::Unknown;
+    switch (v) {
+    case DISPATCH_MEMORYPRESSURE_NORMAL: return Pressure::Normal;
+    case DISPATCH_MEMORYPRESSURE_WARN: return Pressure::Warning;
+    case DISPATCH_MEMORYPRESSURE_CRITICAL: return Pressure::Critical;
+    default: return Pressure::Unknown;
+    }
+}
 
 namespace rcv {
 MemorySample systemMemory() {

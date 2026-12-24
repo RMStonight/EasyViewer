@@ -1,3 +1,8 @@
+#include "cad/StepTopologyPlan.h"
+#include "cad/GlbImport.h"
+#include "cad/GlbExport.h"
+#include "cad/Measure.h"
+#include "cad/Construction.h"
 #include "cad/Import.h"
 #include "core/LocalPath.h"
 
@@ -8,6 +13,7 @@
 #include <QTemporaryDir>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRep_Tool.hxx>
@@ -16,6 +22,7 @@
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
@@ -53,6 +60,15 @@ DocumentPtr load(const QString& path, quint64 generation) {
             "incomplete snapshot");
     require(!stages.isEmpty() && doc.internalUnit == "mm" && !doc.contextToMm.isEmpty(),
             "missing progress or length unit evidence");
+    const auto& t = doc.stepTimings;
+    require(t.parseNs > 0 && t.reparseNs == 0 && t.validationNs > 0 &&
+            t.readNs >= t.parseNs + t.validationNs && t.convertNs > 0 &&
+            t.transferNs >= t.convertNs + t.releaseNs && t.extractNs >= t.topologyNs &&
+            t.batches == t.serialBatches + t.dualBatches + t.quadBatches &&
+            t.definitions > 0 && !t.slowest.empty() && t.slowest.size() <= 8 &&
+            std::is_sorted(t.slowest.cbegin(), t.slowest.cend(),
+                [](const auto& a, const auto& b) { return a.totalNs > b.totalNs; }),
+            "inconsistent STEP stage accounting");
     return result.document;
 }
 
@@ -189,11 +205,259 @@ void testSessionReuse(const QTemporaryDir& dir, const QByteArray& bytes) {
     require(released.expired(), "the cache kept a closed or rejected document alive");
 }
 
+void testBoundaryRecovery(const QTemporaryDir& dir, const QByteArray& source) {
+    const auto shell=source.indexOf(" = CLOSED_SHELL");
+    const auto label=source.lastIndexOf('#',shell);
+    require(shell>label && label>=0,"generated shell");
+    const auto shellId=source.mid(label,shell-label);
+    for (auto type:{"ORIENTED_EDGE(","EDGE_LOOP("}) {
+        auto raw=source;
+        const auto off=raw.indexOf(type);
+        auto start=raw.indexOf('#',off), end=start+1;
+        while (end<raw.size() && std::isdigit((unsigned char)raw[end])) ++end;
+        require(off>0 && start>off && end<raw.indexOf(';',off),"generated edge");
+        raw.replace(start,end-start,shellId);
+        raw.replace("DATA;", "DATA;\n/* #900=FAKE(''); */");
+        raw.replace("'design'","'design; #700 '' q'");
+        const auto path=writeFile(dir,QString::fromLatin1(type,4)+".step",raw);
+        SessionImporter importer(1);
+        auto result=importer(path,120);
+        const auto doc=result.document;
+        require(doc && doc->recovery && !doc->complete && !doc->canMeasure(),"controlled preview");
+        const auto& stats=*doc->recovery;
+        const auto& t = doc->stepTimings;
+        require(t.parseNs > 0 && t.isolateNs > 0 && t.reparseNs > 0 && t.bindNs > 0 && t.permissionNs > 0 &&
+                t.verifyNs > 0 && t.readNs >= t.parseNs+t.isolateNs+t.reparseNs+t.validationNs,
+                "missing first or second pass diagnostics");
+        require(stats.wrongReferences==1 && stats.badFaces==1 && stats.solids==1 &&
+                stats.submitted==5 && stats.retained==5 && doc->displayFaceCount==5 &&
+                !doc->solids && doc->nodes.front().geometryOmitted,"source coverage");
+        require(!measure(*doc,MeasureMode::Bounds).ok(),"recovered bounds reported as precise");
+        require(doc->nodes.front().measurementGeometry && doc->nodes.front().measurementGeometry->IsEmpty(),
+                "a sheet-only preview must deny all exact targets");
+        auto again=importer(path,121);
+        require(again.document && again.document->xde==doc->xde && again.document->recovery &&
+                again.document->stepTimings.reused && again.document->generation==121 &&
+                !again.document->complete && !again.document->canMeasure() &&
+                again.document->warnings==doc->warnings && again.document->nodes.front().geometryOmitted &&
+                again.document->recovery->retained==stats.retained,"recovery lost snapshot restrictions");
+        qputenv("EASYVIEWER_STEP_RECOVERY","off");
+        auto strict=importer(path,122);
+        qunsetenv("EASYVIEWER_STEP_RECOVERY");
+        require(!strict.document && strict.code==ImportError::UnsafeBoundary,"strict mode used cached preview");
+        auto glb=path+".glb";
+        require(exportGlb(*doc,glb,false).isEmpty(),"partial GLB export");
+        auto back=importGlb(glb,122);
+        require(back.document && !back.document->complete &&
+                back.document->nodes.front().geometryOmitted,"partial GLB lost markers");
+        bool stop=false;
+        auto cancelled=importStep(path,123,[&]{return stop;},[&](QString s){stop=s.contains("错误边界");});
+        require(cancelled.cancelled && !cancelled.document,"cancel recovery");
+        auto mixed=raw;
+        mixed.replace("CARTESIAN_POINT('',(0.,0.,0.))","CARTESIAN_POINT('',(0.,$,0.))");
+        require(mixed!=raw,"mixed control");
+        reject(writeFile(dir,QString::fromLatin1(type,4)+"mixed.step",mixed),ImportError::InvalidInput);
+        auto replaced=importStep(path,124,{},[&](QString s){
+            if (s.contains("重读 STEP")) {
+                QFile f(path);
+                require(f.open(QIODevice::Append) && f.write(" ")==1,"replace control");
+            }
+        });
+        require(!replaced.document && replaced.code==ImportError::UnsafeBoundary,"changed file accepted");
+    }
+}
+
+void checkSheet(const Document& doc, int index) {
+    const auto& n=doc.nodes.at(index);
+    require(doc.stepAccess(n)==StepAccess::Preview && n.measurementGeometry &&
+            n.measurementGeometry->IsEmpty(),"unrestricted recovered sheet");
+    require(!measureBounds(doc,{index}).ok(),"precise extent of a recovered sheet");
+    const auto estimate=estimateDisplayBounds(doc,{index});
+    require(estimate.ok() && estimate.category=="display_approx","preview estimate not distinguished");
+    for (auto type : {TopAbs_FACE,TopAbs_EDGE,TopAbs_VERTEX}) {
+        TopExp_Explorer it(n.shape,type);
+        require(it.More(),"preview should contain the original-looking feature");
+        for (;it.More();it.Next()) {
+            Entity e{doc.generation,index,it.Current()};
+            if (type==TopAbs_FACE) {
+                require(!validateInput(doc,MeasureMode::PlaneAngle,e,false).isEmpty(),"sheet promoted to plane");
+                require(!validateInput(doc,MeasureMode::Minimum,e,false).isEmpty(),"sheet used as finite face");
+                e.snap=SnapKind::TangentPlane;
+                require(!validateGuide(doc,e).isEmpty(),"sheet used for construction");
+            } else {
+                if (type==TopAbs_EDGE) {
+                    require(!measure(doc,MeasureMode::EdgeLength,e).ok(),"preview edge length");
+                    e.snap=SnapKind::Midpoint;
+                }
+                require(!validateInput(doc,MeasureMode::VertexDistance,e,false).isEmpty(),"preview snap");
+            }
+        }
+    }
+}
+
+// Break a shared part's oriented edge by pointing it at the base plate's shell.
+// The base must keep its own geometry, placement and style in both instances' assembly.
+void testWrongReference(const QDir& fixtures, const QTemporaryDir& dir) {
+    const auto file=fixtures.filePath("F02_platform.stp");
+    auto original=load(file,301);
+    QFile f(file);
+    require(f.open(QIODevice::ReadOnly),"assembly source");
+    auto raw=f.readAll();
+    auto shell=raw.indexOf(" = CLOSED_SHELL"), id=raw.lastIndexOf('#',shell);
+    auto second=raw.indexOf(" = CLOSED_SHELL",shell+1);
+    auto use=raw.indexOf("ORIENTED_EDGE(",second);
+    auto ref=raw.indexOf('#',use);
+    require(id>=0 && second>shell && use>second && ref>use,"assembly edge control");
+    raw.replace(ref,raw.indexOf(',',ref)-ref,raw.mid(id,shell-id));
+    auto result=importStep(writeFile(dir,"two-uses.step",raw),302);
+    auto doc=result.document;
+    require(doc && doc->recovery && !doc->complete && doc->canMeasure() && doc->recovery->affectedInstances==2
+            && doc->nodes.size()==original->nodes.size(),"wrong repeated occurrence count");
+    int intact=0, affected=0;
+    for (int i=0;i<doc->nodes.size();++i) {
+        const auto& node=doc->nodes.at(i);
+        const auto& before=original->nodes.at(i);
+        if (node.shape.IsNull()) {
+            require(node.geometryOmitted,"assembly not marked");
+            continue;
+        }
+        require(node.color && before.color && node.color->IsEqual(*before.color),"lost assembly style");
+        for (int j=1;j<=3;++j) for (int k=1;k<=4;++k)
+            require(nearlyEqual(node.localToWorld.Transformation().Value(j,k),
+                                before.localToWorld.Transformation().Value(j,k)),"moved sibling");
+        if (node.geometryOmitted) {
+            checkSheet(*doc,i);
+            ++affected;
+        }
+        else {
+            ++intact;
+            require(node.displayTriangleCount==before.displayTriangleCount,"target geometry lost");
+            const auto extents=measureBounds(*doc,{i});
+            require(doc->stepAccess(node)==StepAccess::Full && extents.ok() &&
+                    nearlyEqual(extents.bounds.span(0),before.bounds.span(0)),"intact base lost exact bounds");
+        }
+    }
+    require(intact==1 && affected==2,"recovery affected unrelated definition");
+}
+
+// Damage the plate instead. Both blocks share one definition, under a
+// rotated and translated subassembly. Exercise actual occurrences on reload.
+void testRecoveredInstances(const QDir& fixtures,const QTemporaryDir& dir) {
+    QFile f(fixtures.filePath("F02_platform.stp"));
+    require(f.open(QIODevice::ReadOnly),"read controlled assembly");
+    auto raw=f.readAll();
+    const auto shell=raw.indexOf(" = CLOSED_SHELL"), id=raw.lastIndexOf('#',shell);
+    const auto use=raw.indexOf("ORIENTED_EDGE(",shell), ref=raw.indexOf('#',use);
+    require(id>=0 && use>shell && ref>use,"base shell control");
+    raw.replace(ref,raw.indexOf(',',ref)-ref,raw.mid(id,shell-id));
+    const auto path=writeFile(dir,"rotated-intact.step",raw);
+    SessionImporter importer(1);
+    const auto doc=importer(path,310).document;
+    require(doc && doc->recovery && !doc->complete && doc->canMeasure(),"verified blocks unavailable");
+    QVector<Entity> blocks;
+    for (int i=0;i<doc->nodes.size();++i) {
+        const auto& node=doc->nodes.at(i);
+        if (node.shape.IsNull()) continue;
+        if (node.geometryOmitted) checkSheet(*doc,i);
+        else blocks.append({doc->generation,i,node.shape});
+    }
+    require(blocks.size()==2,"expected two intact instances");
+    auto a=blocks[0], b=blocks[1];
+    const auto gap=measure(*doc,MeasureMode::Minimum,a,b);
+    require(gap.ok() && gap.note.contains("局部") && nearlyEqual(gap.value,15.) &&
+            nearlyEqual(std::abs(gap.delta[1]),15.),"local world-space solid gap");
+    const auto subtree=measureBounds(*doc,{doc->nodes[a.node].parent});
+    require(!measureBounds(*doc,{}).ok() && !measureBounds(*doc,{0}).ok() && subtree.ok() &&
+            nearlyEqual(subtree.bounds.span(1),75.),"whole or partial subtree bounds");
+    a.shape=TopExp_Explorer(a.shape,TopAbs_EDGE).Current();
+    b.shape=TopExp_Explorer(b.shape,TopAbs_EDGE).Current();
+    a.snap=b.snap=SnapKind::Midpoint;
+    auto pitch=measure(*doc,MeasureMode::VertexDistance,a,b);
+    require(pitch.ok() && nearlyEqual(pitch.value,45.) && nearlyEqual(std::abs(pitch.delta[1]),45.),
+            "world positions of sibling midpoints");
+    const auto again=importer(path,311).document;
+    require(again && again->stepTimings.reused && again->canMeasure() &&
+            !measure(*again,MeasureMode::VertexDistance,a,b).ok(),"stale generation on local reload");
+    a.generation=b.generation=again->generation;
+    require(measure(*again,MeasureMode::VertexDistance,a,b).ok(),"local permissions lost on reload");
+    a.node=b.node;
+    require(!measure(*again,MeasureMode::EdgeLength,{a.generation,a.node,a.shape}).ok(),
+            "subshape from another occurrence accepted");
+}
+
+void testMixedDefinition(const QTemporaryDir& dir) {
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    builder.Add(compound,BRepPrimAPI_MakeBox(1.,2.,3.).Shape());
+    builder.Add(compound,BRepPrimAPI_MakeBox(gp_Pnt(5.,0.,0.),4.75,2.,3.).Shape());
+    auto raw=writeShape(compound);
+    const auto shell=raw.indexOf(" = CLOSED_SHELL"), id=raw.lastIndexOf('#',shell);
+    const auto use=raw.indexOf("ORIENTED_EDGE(",shell), ref=raw.indexOf('#',use);
+    require(id>=0 && use>shell && ref>use,"multi-body control");
+    raw.replace(ref,raw.indexOf(',',ref)-ref,raw.mid(id,shell-id));
+    const auto doc=importStep(writeFile(dir,"mixed-bodies.step",raw),320).document;
+    require(doc && doc->canMeasure() && doc->recovery && doc->nodes.size()==3 &&
+            doc->nodes[0].geometryOmitted,"failed to split mixed parent");
+    for (int i : {1,2}) {
+        const auto& n=doc->nodes[i];
+        require(n.parent==0,"mixed child detached");
+        if (n.shape.ShapeType()==TopAbs_SOLID) {
+            const auto extents=measureBounds(*doc,{i});
+            require(!n.geometryOmitted && extents.ok() && nearlyEqual(extents.bounds.span(0),4.75),
+                    "intact sibling in same definition not measurable");
+        } else checkSheet(*doc,i);
+    }
+}
+
+// Exercise list rewriting independently of the kernel, including sparse
+// source ids, quoted tokens, literal semicolons and dropped presentation items.
+void testPlan() {
+    const std::string source=R"(ISO-10303-21;
+HEADER;ENDSEC;DATA;
+#90000001=ORIENTED_EDGE('q'';#603',*,*,#88,.T.);
+#1=EDGE_LOOP('',(#90000001));
+#2=FACE_OUTER_BOUND('',#1,.T.);
+#3=ADVANCED_FACE('',(#2),#100,.T.);
+#4=CLOSED_SHELL('',(#3));
+#5=MANIFOLD_SOLID_BREP('',#4);
+#6=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#5,/*);*/#7),#100);
+#7=MANIFOLD_SOLID_BREP('',#88);
+#88=CLOSED_SHELL('',(#100));
+#100=TEST();
+#101=STYLED_ITEM('',(#100),#5);
+#102=PRESENTATION_LAYER_ASSIGNMENT('','',(#101));
+#103=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#101),#100);
+ENDSEC;END-ISO-10303-21;)";
+    StepIssues issues{{90000001,StepIssue::EdgeElement}};
+    auto plan=isolateTopology(source,issues,[]{},false);
+    require(plan.solids==1 && plan.badFaces==1 && !plan.candidates &&
+            plan.stream.find("#7=MANIFOLD")!=std::string::npos &&
+            plan.stream.find("#5=MANIFOLD")==std::string::npos &&
+            plan.stream.find("STYLED_ITEM")==std::string::npos &&
+            plan.stream.find("PRESENTATION_LAYER")==std::string::npos,"whole-body isolation");
+    auto rejectPlan=[&](std::string raw) {
+        try { (void)isolateTopology(raw,issues,[]{}); }
+        catch (const UnsafeTopology&) {return;}
+        throw std::runtime_error("unsafe topology accepted");
+    };
+    for (auto bad:{"#100=TEST();","#200=UNKNOWN(#5);","#201=TEST(#404);","ENDSEC;DATA;"}) {
+        auto raw=source;
+        raw.insert(raw.find("ENDSEC;END-ISO"),bad);
+        rejectPlan(raw);
+    }
+    auto unrelated=source;
+    unrelated.replace(unrelated.find("#88,.T."),3,"#7");
+    rejectPlan(unrelated);
+}
+
 void testGenerated(const QTemporaryDir& dir) {
     const std::array<double, 3> size{13.125, 27.875, 2.625};
     const auto box = BRepPrimAPI_MakeBox(size[0], size[1], size[2]).Shape();
     const auto bytes = writeShape(box);
     const auto doc = load(writeFile(dir, "block.stp", bytes), 1);
+    require(!doc->stepTimings.styles && !doc->stepTimings.shuo && !doc->stepTimings.aspects,
+            "unadorned B-Rep used optional XDE passes");
     for (int axis = 0; axis < 3; ++axis)
         require(nearlyEqual(doc->bounds.span(axis), size[axis]), "generated box extent");
 
@@ -214,6 +478,7 @@ void testGenerated(const QTemporaryDir& dir) {
             "SI centimetres not converted exactly once");
     testSessionReuse(dir, bytes);
     testMissingCurve(dir, bytes);
+    testBoundaryRecovery(dir, bytes);
     reject(writeFile(dir, "external.step", writeShape(box, true)), ImportError::MissingReference);
     reject(writeFile(dir, "wrong.obj", bytes), ImportError::UnsupportedFormat);
     reject(writeFile(dir, "empty.stp", {}), ImportError::EmptyModel);
@@ -279,8 +544,23 @@ void testFiles(const QDir& fixtures, const QTemporaryDir& dir) {
     }
 }
 
-void testInstances(const QDir& fixtures) {
+void testInstances(const QDir& fixtures, const QTemporaryDir& dir) {
     const auto platform = load(fixtures.filePath("F02_platform.stp"), 4);
+    require(platform->stepTimings.styles && !platform->stepTimings.shuo && !platform->stepTimings.aspects,
+            "unexpected optional XDE passes for styled assembly");
+    QFile source(fixtures.filePath("F02_platform.stp"));
+    require(source.open(QIODevice::ReadOnly), "optional shape test input");
+    auto extra = source.readAll();
+    const auto end = extra.lastIndexOf("ENDSEC;");
+    require(end > 0, "missing data section");
+    // Reference the nested occurrence via its parent and usage. This tests
+    // both branches of the fast path without modifying a baseline fixture.
+    extra.insert(end, "#800 = SHAPE_ASPECT('test','',#4,.F.);\n"
+                      "#801 = SPECIFIED_HIGHER_USAGE_OCCURRENCE('5','nested','',#5,#407,$,#403,#752);\n");
+    const auto annotated = load(writeFile(dir,"annotated.step",extra), 8);
+    require(annotated->stepTimings.shuo && annotated->stepTimings.aspects && annotated->stepTimings.styles
+            && annotated->displayFaceCount == platform->displayFaceCount
+            && annotated->nodes.size() == platform->nodes.size(), "lost optional XDE information");
     QVector<const Occurrence*> leaves;
     for (const auto& node : platform->nodes)
         if (!node.shape.IsNull())
@@ -345,7 +625,11 @@ int main(int argc, char** argv) {
         testFiles(fixtures, tmp);
         testDegreeUnits(tmp);
         testGenerated(tmp);
-        testInstances(fixtures);
+        testInstances(fixtures, tmp);
+        testPlan();
+        testWrongReference(fixtures,tmp);
+        testRecoveredInstances(fixtures,tmp);
+        testMixedDefinition(tmp);
         std::cout << "STEP/XDE units, meshing, rejection, cancellation and instances passed\n";
     } catch (const std::exception& e) {
         std::cerr << "STEP test failed: " << e.what() << '\n';

@@ -52,8 +52,8 @@ QStringList droppedFiles(const QMimeData* mime) {
     return paths;
 }
 }
-MainWindow::MainWindow(OpenQueue::Loader loader, MemoryReader memory)
-    : MainWindow(std::make_shared<ModelWindows>(std::move(loader),std::move(memory))) {}
+MainWindow::MainWindow(OpenQueue::Loader loader, MemoryReader memory, std::shared_ptr<StepCache> cache)
+    : MainWindow(std::make_shared<ModelWindows>(std::move(loader),std::move(memory),std::move(cache))) {}
 
 MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     : windows_(std::move(windows)), viewport_(new Viewport(this)) {
@@ -88,6 +88,13 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
                            Qt::CTRL | Qt::SHIFT | Qt::Key_E,this,&MainWindow::exportModel);
     glb_->setObjectName("exportGlb");
     glb_->setIconText(tr("导出 GLB…"));
+    if (windows_->hasCache()) {
+        file->addSeparator();
+        auto* manage = file->addAction(tr("管理模型缓存…"), this, [this]{ windows_->manageCache(this); });
+        manage->setObjectName("manageStepCache");
+        manage->setMenuRole(QAction::NoRole);
+        file->addSeparator();
+    }
     file->addAction(tr("关闭窗口"), QKeySequence::Close, this, &QWidget::close);
     auto* view = menuBar()->addMenu(tr("视图"));
     auto* bar = addToolBar(tr("模型"));
@@ -106,6 +113,11 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     bar->addSeparator();
     bar->addWidget(new OrientationTools(directions, viewport_, bar));
     bar->addSeparator();
+    auto* gizmo = view->addAction(tr("交互坐标轴"));
+    gizmo->setObjectName("interactiveAxes");
+    gizmo->setCheckable(true);
+    gizmo->setChecked(true);
+    connect(gizmo,&QAction::toggled,viewport_,&Viewport::enableGizmo);
     auto* edges = view->addAction(tr("显示边线"));
     edges->setCheckable(true);
     edges->setChecked(true);
@@ -115,6 +127,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     scrolling->setCheckable(true);
     connect(scrolling, &QAction::toggled, viewport_, &Viewport::setScrollZoom);
     view->addAction(tr("取消或清除选择"), Qt::Key_Escape, this, [this]{
+        if (viewport_->cancelGizmoGesture()) return;
         if (loading()) cancelLoad();
         else if (measure_->active()) {
             if (!measure_->escape()) measureDock_->hide();
@@ -237,6 +250,8 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         else if (isGuide(measure_->pointSource()))
             statusBar()->showMessage(tr("这里无法构造%1，请选择可见、完整且光滑的原始几何。")
                                      .arg(MeasurePanel::guideName(measure_->pointSource())),2500);
+        else if (const auto doc = viewport_->document(); doc && doc->recovery)
+            statusBar()->showMessage(tr("未命中可测对象。恢复片体仅供预览，请点选完整零件上的可见几何。"),3500);
         else statusBar()->showMessage(tr("未命中，请靠近所需几何再点选。"),2500);
     });
     auto* selectionMenu = new QMenu(this);
@@ -285,6 +300,9 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     });
     auto* help = menuBar()->addMenu(tr("帮助"));
     help->addAction(tr("显示视口尺寸"), this, [this]{ statusBar()->showMessage(viewport_->diagnostic(), 10000); });
+    stepStats_ = help->addAction(tr("模型加载统计…"), this, &MainWindow::showStepStats);
+    stepStats_->setObjectName("stepStats");
+    connect(viewport_, &Viewport::sceneSubmitted, this, [this](qint64 elapsed){ submitNs_ = elapsed; });
     selection_ = new QLabel;
     selection_->setObjectName("selectionInfo");
     selection_->setTextFormat(Qt::PlainText);
@@ -386,6 +404,13 @@ void MainWindow::updateSelection() {
         else if (!doc->meshOnly() && TopExp_Explorer(pick.shape, TopAbs_SOLID).More()) label += tr("实体");
         else label += tr("结构");
         label += "    " + doc->nodes[pick.node].name;
+        if (doc->recovery) {
+            switch (doc->stepAccess(doc->nodes[pick.node])) {
+            case StepAccess::Full: label += tr(" · 可精确测量"); break;
+            case StepAccess::Local: label += tr(" · 仅可测已核验的局部几何"); break;
+            case StepAccess::Preview: label += tr(" · 仅预览"); break;
+            }
+        }
         if (!preview && !measure_->active()) label += tr("    右键可隐藏或设置透明");
     }
     selection_->setText(label);
@@ -427,6 +452,62 @@ void MainWindow::changeXtUnit() {
 bool MainWindow::loading() const { return windows_->busy(); }
 void MainWindow::cancelLoad() { windows_->cancel(); }
 
+void MainWindow::showStepStats() {
+    const auto doc = viewport_->document();
+    if (!doc || !doc->generation || (doc->sourceFormat != "STEP" && doc->sourceFormat != "X_T")) return;
+    const bool step = doc->sourceFormat == "STEP";
+    const auto& t = doc->stepTimings;
+    const auto ms = [](qint64 ns){ return QString::number(ns / 1.e6, 'f', 1); };
+    const auto source = t.reused ? tr("当前会话复用") : t.diskHit ? tr("本地缓存命中") : tr("解析原文件");
+    QMessageBox report(QMessageBox::Information, tr("%1 加载统计").arg(doc->sourceFormat),
+        firstFrameNs_ ? tr("%1 · 首帧 %2 秒").arg(source,QString::number(firstFrameNs_ / 1.e9,'f',2)) : source,
+        QMessageBox::Ok, this);
+    report.setObjectName("stepStatsReport");
+    report.setOption(QMessageBox::Option::DontUseNativeDialog);
+    report.setTextFormat(Qt::PlainText);
+    QStringList rows;
+    if (t.preflightNs) rows << tr("内存预检 %1 ms").arg(ms(t.preflightNs));
+    if (!step) {
+        rows << tr("源单位 %1").arg(doc->sourceUnit);
+        if (t.readNs) rows << tr("读取及还原几何 %1 ms").arg(ms(t.readNs));
+    } else if (!t.diskHit && !t.reused) {
+        rows << tr("读取及检查 %1 ms　转换 %2 ms").arg(ms(t.readNs),ms(t.transferNs))
+             << tr("装配和拓扑 %1 ms　网格 %2 ms").arg(ms(t.extractNs),ms(t.meshNs))
+             << tr("线程上限　拓扑 %1　网格 %2").arg(t.checkWorkers).arg(t.meshWorkers);
+    }
+    rows << tr("内容校验 %1 ms　显示提交 %2 ms").arg(ms(t.fingerprintNs),ms(submitNs_));
+    if (t.cacheReadNs || t.cacheWriteNs) {
+        rows << tr("缓存读取 %1 ms　写入 %2 ms").arg(ms(t.cacheReadNs),ms(t.cacheWriteNs));
+        if (t.cacheWriteNs && !t.cacheBytes) rows << tr("本次未写入缓存，原文件仍可正常使用。");
+    }
+    if (step) rows << tr("累计内存等待 %1 ms（已计入首帧用时）").arg(t.pausedMs);
+    if (t.limitedTransfer)
+        rows << tr("转换时出现内存压力，已限制内存增量并下调后续并行度。");
+    report.setInformativeText(rows.join('\n'));
+    if (step && !t.diskHit && !t.reused) {
+        QStringList details{
+            tr("以下为各阶段的子项，单位为毫秒。"),
+            tr("初读 %1　隔离 %2　重读 %3　记录与单位 %4").arg(ms(t.parseNs),ms(t.isolateNs),ms(t.reparseNs),ms(t.validationNs)),
+            tr("内核转换 %1　追溯来源 %2　释放会话 %3").arg(ms(t.convertNs),ms(t.bindNs),ms(t.releaseNs)),
+            tr("拓扑 %1　范围 %2　实例色 %3").arg(ms(t.topologyNs),ms(t.boundsNs),ms(t.styleNs)),
+            tr("测量权限 %1　源文件复核 %2").arg(ms(t.permissionNs),ms(t.verifyNs)),
+            tr("进程 CPU 用时（含并行线程）"),
+            tr("读取 %1　转换 %2　装配含网格 %3").arg(ms(t.readCpuNs),ms(t.transferCpuNs),ms(t.prepareCpuNs)),
+            tr("网格批次　单线程 %1　双线程 %2　四线程 %3").arg(t.serialBatches).arg(t.dualBatches).arg(t.quadBatches),
+            tr("准备显示耗时最长的零件定义（按处理顺序编号）")};
+        for (const auto& d : t.slowest)
+            details << tr("#%1　%2 面　总计 %3　拓扑 %4　网格 %5")
+                .arg(d.ordinal).arg(d.faces).arg(ms(d.totalNs),ms(d.checkNs),ms(d.meshNs));
+        if (t.preflightNs) {
+            constexpr auto MiB = 1024 * 1024;
+            details << tr("读取会话释放前后进程占用 %1 → %2 MiB").arg(t.beforeRelease / MiB).arg(t.afterRelease / MiB);
+            if (t.minRoom) details << tr("网格批次结束时的最小内存余量 %1 MiB").arg(t.minRoom / MiB);
+        }
+        report.setDetailedText(details.join('\n'));
+    }
+    report.exec();
+}
+
 void MainWindow::showLoadState(const QString& message, bool cancelling) {
     const auto busy = loading();
     progress_->setVisible(busy);
@@ -453,6 +534,7 @@ void MainWindow::showOpenErrors(const QStringList& errors) {
 
 void MainWindow::updateActions() {
     const auto doc = viewport_->document();
+    stepStats_->setEnabled(doc && doc->generation && (doc->sourceFormat == "STEP" || doc->sourceFormat == "X_T"));
     screenshot_->setEnabled(!loading());
     reload_->setEnabled(!sourcePath_.isEmpty() && !loading());
     changeXtUnit_->setEnabled(changeXtUnit_->isVisible() && reload_->isEnabled());
@@ -573,7 +655,9 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     measure_->setDocument(doc);
     auto* measureAction = measureDock_->toggleViewAction();
     measureAction->setEnabled(doc->canMeasure());
-    measureAction->setToolTip(!doc->canMeasure() ? tr("无法确认几何或长度单位，请查看导入诊断。")
+    measureAction->setToolTip(doc->recovery && !doc->canMeasure() ? tr("错误边界已隔离，当前仅供预览。请查看导入诊断。")
+        : !doc->canMeasure() ? tr("无法确认几何或长度单位，请查看导入诊断。")
+        : doc->recovery ? tr("仅可精确测量已核验的原始几何。恢复片体仅供预览。按 M 开关测量工具栏。")
         : !doc->complete ? tr("局部精确测量。世界包围盒可选完整零件，或切换「显示估算」。")
         : doc->meshOnly() ? tr("网格仅支持近似包围盒。") : tr("打开或关闭顶部测量工具栏  M"));
     assembly_->setDocument(doc);
@@ -597,6 +681,8 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     if (doc->complete) {
         const auto& b = doc->bounds;
         info += tr("     %1 × %2 × %3 mm").arg(mm(b.span(0)),mm(b.span(1)),mm(b.span(2)));
+    } else if (doc->recovery && doc->canMeasure()) {
+        info += tr("    部分模型 · 可局部测量 · %1 个实例有缺失").arg(doc->recovery->affectedInstances);
     } else if (doc->sourceFormat == "X_T" && doc->canMeasure()) {
         info += tr("    部分还原 · 可局部测量");
     } else info += doc->canMeasure() ? tr("    模型有异常 · 可局部测量") : tr("    部分模型 · 仅预览");

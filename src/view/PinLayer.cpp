@@ -257,7 +257,7 @@ private:
 };
 
 void PinLayer::update(const Handle(AIS_InteractiveContext)& ctx, const QVector<Pinned>& pins,
-                      const InputAnchors& inputs, const SnapMarkers& markers) {
+                      const InputAnchors& inputs, const SnapMarkers& markers, bool staticAxis) {
     if (!ctx || (pins.isEmpty() && !inputs[0] && !inputs[1]
                  && !markers.hover && markers.selected.isEmpty() && markers.guides.isEmpty())) return clear(ctx);
     const auto& views = ctx->CurrentViewer()->ActiveViews();
@@ -270,7 +270,7 @@ void PinLayer::update(const Handle(AIS_InteractiveContext)& ctx, const QVector<P
     frame.scale = view->RenderingParams().Resolution / 96.;
     const QRectF viewport(QPointF(), frame.size);
     const auto corner = .14 * std::min(frame.size.width(), frame.size.height());
-    frame.reserved.append({frame.size.width() - corner, 0., corner, corner}); // Trihedron
+    if (staticAxis) frame.reserved.append(QRectF(frame.size.width()-corner,0.,corner,corner));
     auto project = [&](const gp_Pnt& point) {
         const auto p = view->Camera()->Project(point);
         return QPointF((p.X() + 1.) * frame.size.width() * .5,

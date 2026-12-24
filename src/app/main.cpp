@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "app/StepCacheDialog.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -50,7 +51,7 @@ class ViewerApplication final : public QApplication {
 public:
     using QApplication::QApplication;
     void start() {
-        auto* window = new rcv::MainWindow;
+        auto* window = new rcv::MainWindow({}, rcv::systemMemory, rcv::StepCacheDialog::fromSettings());
         window->setAttribute(Qt::WA_DeleteOnClose);
         window->show();
         pending_.append(arguments().mid(1));
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
     ViewerApplication app(argc, argv);
     locateResources();
     app.setApplicationName("EasyViewer");
+    app.setApplicationVersion(EASYVIEWER_VERSION);
     app.setApplicationDisplayName(app.applicationName());
     app.setOrganizationName(app.applicationName());
     app.start();

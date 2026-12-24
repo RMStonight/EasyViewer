@@ -1,4 +1,6 @@
 #include <QElapsedTimer>
+#include <QDesktopServices>
+#include "app/StepCacheDialog.h"
 #include <QFile>
 #include <QFileDialog>
 #include <QInputDialog>
@@ -7,6 +9,8 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QCheckBox>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QDoubleSpinBox>
 #include "app/MainWindow.h"
 #include "app/MeasurePanel.h"
@@ -14,12 +18,14 @@
 #include <QComboBox>
 #include "app/AssemblyPanel.h"
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QLineEdit>
 #include "view/Viewport.h"
 #include "cad/BodySelection.h"
 #include "cad/CurveExtrema.h"
 #include "cad/Construction.h"
 #include "cad/StepImport.h"
+#include "cad/StepCache.h"
 #include "cad/Import.h"
 #include "xt_sample.h"
 #include <QPointer>
@@ -115,6 +121,14 @@ void saveFrame(const QImage& image, const QString& name) {
     if (!folder.isEmpty()) QVERIFY(image.save(folder + "/" + name + ".png"));
 }
 }
+
+class DirectoryOpener : public QObject {
+    Q_OBJECT
+public:
+    QUrl requested;
+public slots:
+    void capture(const QUrl& url) { requested = url; }
+};
 
 class GuiTests : public QObject {
     Q_OBJECT
@@ -331,6 +345,127 @@ private slots:
         QCOMPARE(errors.count(),0);
         w.close();
     }
+    void gizmoNavigation() {
+        MainWindow w;
+        w.resize(960,700);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto* v = w.viewport();
+        QTRY_VERIFY(v->navigationLayout().valid);
+        QSignalSpy picks(v,&Viewport::measurementPicked), selections(v,&Viewport::selectionChanged);
+        QSignalSpy frames(v,&Viewport::frameDrawn);
+        auto click = [&](int i) {
+            const auto p = v->navigationLayout().node[i].toPoint();
+            QTest::mouseClick(v,Qt::LeftButton,{},p);
+            QVERIFY(atOrientation(v,axes[i]));
+            QTRY_COMPARE(v->navigationLayout().aligned,i);
+        };
+        for (int from=0;from<7;++from) {
+            for (int to=0;to<6;++to) {
+                if (Orientation(from)==axes[to]) continue; // already front, click would flip
+                frames.clear();
+                v->setOrientation(Orientation(from));
+                QTRY_VERIFY(!frames.isEmpty());
+                click(to);
+            }
+        }
+        for (int i=0;i<6;++i) {
+            v->setOrientation(axes[i]);
+            QTRY_COMPARE(v->navigationLayout().aligned,i);
+            click(i^1);
+            click(i);
+        }
+        v->setOrientation(Orientation::Top);
+        QTRY_COMPARE(v->navigationLayout().aligned,2);
+        auto middle=v->navigationLayout().center.toPoint();
+        moveTo(v,middle);
+        QCOMPARE(v->navigationHover(),2);
+        QTest::mouseClick(v,Qt::LeftButton,{},middle);
+        QTRY_COMPARE(v->navigationLayout().aligned,3);
+        QCOMPARE(v->navigationHover(),3);
+        auto bottom=v->captureFrame();
+        moveTo(v,middle+QPoint(18,18));
+        QCOMPARE(v->navigationHover(),-1);
+        QCOMPARE(v->captureFrame(),bottom);
+        saveFrame(bottom,"gizmo-bottom");
+        // A subpixel outline used to disappear on the four sides at 1x.
+        // Check the captured -Y rim and ensure the rear Y does not shine through.
+        const auto scale=v->devicePixelRatioF();
+        if (scale==1. || scale==2.) {
+            const int x=bottom.width()-qRound(50*scale), y=qRound(50*scale);
+            const int r=scale==1. ? 4 : 10;
+            for (auto p : {QPoint(x+r,y),QPoint(x-r-1,y),QPoint(x,y+r),QPoint(x,y-r-1)}) {
+                auto c=bottom.pixelColor(p);
+                QVERIFY(c.green()>std::max(c.red(),c.blue())+25);
+            }
+            auto c=bottom.pixelColor(x,y);
+            QVERIFY(c.red()>215 && c.green()>215 && c.blue()>215);
+        }
+        QTest::mouseClick(v,Qt::LeftButton,{},middle);
+        QTest::mouseDClick(v,Qt::LeftButton,{},middle);
+        QTest::mouseRelease(v,Qt::LeftButton,{},middle);
+        QTRY_COMPARE(v->navigationLayout().aligned,3);
+        QVERIFY(atOrientation(v,Orientation::Bottom));
+        click(4);
+        auto start = v->navigationLayout().center.toPoint();
+        moveTo(v,start);
+        QTest::qWait(50);
+        QVERIFY(!v->hovered().valid());
+        saveFrame(v->captureFrame(),"gizmo-front");
+        QSignalSpy menus(v,&Viewport::selectionMenuRequested);
+        QTest::mouseClick(v,Qt::LeftButton,Qt::ControlModifier,start);
+        QTest::mouseClick(v,Qt::RightButton,{},start);
+        QTest::mouseClick(v,Qt::LeftButton,{},start+QPoint(-20,20));
+        QCOMPARE(menus.size(),0);
+        QVERIFY(atOrientation(v,Orientation::Front));
+        v->zoom(1.75);
+        const auto center = v->rect().center();
+        drag(v,center,center+QPoint(-33,20),Qt::RightButton,{});
+        const gp_Pnt a(0.,0.,0.), b(10.,10.,10.);
+        const auto beforeA = v->project(a), beforeB = v->project(b);
+        QTest::mousePress(v,Qt::LeftButton,{},start);
+        moveTo(v,start+QPoint(3,0),Qt::LeftButton);
+        QVERIFY(atOrientation(v,Orientation::Front));
+        moveTo(v,start+QPoint(4,0),Qt::LeftButton);
+        QVERIFY(!atOrientation(v,Orientation::Front));
+        moveTo(v,start+QPoint(-180,130),Qt::LeftButton);
+        QVERIFY(v->gestureActive());
+        QVERIFY(v->captureFrame().isNull());
+        QTest::keyClick(v, Qt::Key_Escape);
+        QTRY_VERIFY(!v->gestureActive());
+        QTest::mouseRelease(v,Qt::LeftButton,{},start);
+        QVERIFY(atOrientation(v,Orientation::Front));
+        QVERIFY(QLineF(beforeA,v->project(a)).length() < 1.);
+        QVERIFY(QLineF(beforeB,v->project(b)).length() < 1.);
+        v->captureMeasurements(true);
+        drag(v,start+QPoint(-20,20),start+QPoint(-20,170),Qt::LeftButton,{});
+        QVERIFY(atOrientation(v,Orientation::Top));
+        QTRY_COMPARE(v->navigationLayout().aligned,2);
+        click(3);
+        v->captureMeasurements(false);
+        v->setClip(0,0.,false);
+        click(0);
+        QVERIFY(v->clipped());
+        v->setClip();
+        QCOMPARE(picks.size(),0);
+        QCOMPARE(selections.size(),0);
+        QSet<int> hidden;
+        for (int i=0;i<v->document()->nodes.size();++i) hidden.insert(i);
+        v->applyDisplay(hidden,{});
+        v->setOrientation(Orientation::Left);
+        QVERIFY(atOrientation(v,Orientation::Right));
+        v->applyDisplay({},{});
+        auto* action = w.findChild<QAction*>("interactiveAxes");
+        QVERIFY(action);
+        action->trigger();
+        QTRY_VERIFY(!v->navigationLayout().valid);
+        action->trigger();
+        QTRY_VERIFY(v->navigationLayout().valid);
+        v->setOrientation(Orientation::Iso);
+        QTRY_COMPARE(v->navigationLayout().aligned,-1);
+        saveFrame(v->captureFrame(),"gizmo-iso");
+    }
+
     void orientationControls() {
         MainWindow w;
         w.resize(1340, 800);
@@ -640,6 +775,42 @@ private slots:
         QTRY_COMPARE(Viewport::liveContexts(),0);
     }
 
+    void stagedDisplay() {
+        MainWindow w;
+        w.resize(900,680);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto* v = w.viewport();
+        QTRY_VERIFY(v->ready());
+        auto old = v->document();
+        const auto drivers = Viewport::liveDrivers();
+        v->setOrientation(Orientation::Back);
+        auto bad = std::make_shared<Document>();
+        bad->guardedDisplay = true;
+        QVERIFY(!v->setDocument(bad));
+        QCOMPARE(v->document(),old);
+        QVERIFY(atOrientation(v,Orientation::Back));
+        QVERIFY(!v->captureFrame().isNull());
+        auto good = std::make_shared<Document>(*old);
+        good->guardedDisplay = true;
+        good->generation++;
+        QVERIFY(v->setDocument(good));
+        QTest::qWait(100);
+        QCOMPARE(v->document()->generation,good->generation);
+        QVERIFY(atOrientation(v,Orientation::Iso));
+        QVERIFY(!v->captureFrame().isNull());
+        QCOMPARE(Viewport::liveDrivers(),drivers);
+        for (int i=0;i<8;++i) {
+            auto candidate=std::make_shared<Document>(*good);
+            candidate->generation+=i+1;
+            QSignalSpy frames(v,&Viewport::frameDrawn);
+            QVERIFY(v->setDocument(candidate));
+            QTRY_VERIFY(frames.size()>0);
+            QCOMPARE(v->document()->generation,candidate->generation);
+            QCOMPARE(Viewport::liveDrivers(),drivers);
+        }
+    }
+
     void memoryGuard() {
         // Tighten the system budget once before parsing, then once between
         // parsing and presentation. Only the middle input should be skipped.
@@ -920,7 +1091,14 @@ private slots:
         for (int i=0; i<v->document()->nodes.size(); ++i) shown += v->isDisplayed(i);
         QCOMPARE(shown,400);
         v->setOrientation(Orientation::Front);
-        QTest::mouseClick(v,Qt::LeftButton,{},v->project({2530.,1360.,8.}).toPoint());
+        const gp_Pnt corner{2530.,1360.,8.};
+        if (v->navigationLayout().contains(v->project(corner))) {
+            const auto center = v->rect().center();
+            drag(v,center,center + QPoint(-135,115),Qt::RightButton,{});
+        }
+        const auto point = v->project(corner).toPoint();
+        QVERIFY(v->rect().contains(point) && !v->navigationLayout().contains(point));
+        QTest::mouseClick(v,Qt::LeftButton,{},point);
         QVERIFY(v->selected().valid());
         QCOMPARE(panel->selectedLeaves().size(),1);
         saveFrame(v->currentFrame(),"F09");
@@ -1364,6 +1542,286 @@ private slots:
         QCOMPARE(v->captureFrame(), clear);
         w.close();
     }
+    void stepCacheManagement() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Keep the cache preference and its contents out of the user's
+        // application settings, even if a dialog assertion fails.
+        const auto originalFormat = QSettings::defaultFormat();
+        const auto originalOrg = QCoreApplication::organizationName();
+        const auto restore = qScopeGuard([&] {
+            QSettings::setDefaultFormat(originalFormat);
+            QCoreApplication::setOrganizationName(originalOrg);
+        });
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QCoreApplication::setOrganizationName("EasyViewerCacheTest");
+        const auto cache = std::make_shared<StepCache>(dir.filePath("step"));
+        auto stock = QDir(RCV_FIXTURES);
+        const auto plate = stock.filePath("F01_mount.step");
+        const auto assembly = stock.filePath("F02_platform.stp");
+        {
+            MainWindow initial({},systemMemory,cache);
+            initial.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&initial));
+            QTRY_VERIFY(initial.viewport()->ready());
+            QSignalSpy opened(&initial,&MainWindow::opened);
+            for (const auto& path : {plate,assembly}) {
+                opened.clear();
+                initial.replaceFile(path);
+                QTRY_COMPARE(opened.size(),1);
+                QVERIFY(initial.viewport()->document()->stepTimings.cacheBytes>0);
+            }
+            QCOMPARE(cache->entries().size(),2);
+        }
+        MainWindow window({},systemMemory,cache);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY(window.viewport()->ready());
+        auto* stats = window.findChild<QAction*>("stepStats");
+        auto* manage = window.findChild<QAction*>("manageStepCache");
+        QVERIFY(stats && !stats->isEnabled() && manage);
+        QSignalSpy opened(&window,&MainWindow::opened);
+        window.replaceFile(assembly);
+        QTRY_COMPARE(opened.size(),1);
+        const auto doc = window.viewport()->document();
+        QVERIFY(doc->stepTimings.diskHit && doc->canMeasure());
+        QVERIFY(stats->isEnabled());
+        bool shown = false;
+        onDialog<QMessageBox>(window,[&](QMessageBox* report){
+            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("缓存读取");
+            report->accept();
+        });
+        stats->trigger();
+        QVERIFY(shown);
+        manage->trigger();
+        auto* dialog = window.findChild<StepCacheDialog*>("stepCacheDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->isVisible());
+        auto* list = dialog->findChild<QTreeWidget*>("stepCacheList");
+        auto* summary = dialog->findChild<QLabel*>("stepCacheSummary");
+        auto* remove = dialog->findChild<QPushButton*>("stepCacheRemove");
+        auto* clear = dialog->findChild<QPushButton*>("stepCacheClear");
+        auto* enabled = dialog->findChild<QCheckBox*>("stepCacheEnabled");
+        QVERIFY(list && summary && remove && clear && enabled && enabled->isChecked());
+        enabled->click();
+        QVERIFY(!cache->enabled() && !QSettings().value("step/cacheEnabled", true).toBool());
+        enabled->click();
+        QVERIFY(cache->enabled() && QSettings().value("step/cacheEnabled", false).toBool());
+        QCOMPARE(list->topLevelItemCount(),2);
+        const auto files = cache->entries();
+        QVERIFY(summary->text().contains("共 2 项") && summary->text().contains(
+            QLocale().formattedDataSize(files[0].bytes + files[1].bytes,1,QLocale::DataSizeIecFormat)));
+        QVERIFY(!remove->isEnabled() && clear->isEnabled());
+        const auto matches = list->findItems(QFileInfo(assembly).fileName(),Qt::MatchExactly);
+        QCOMPARE(matches.size(),1);
+        matches.first()->setSelected(true);
+        QVERIFY(remove->isEnabled());
+        onDialog<QMessageBox>(*dialog,[](QMessageBox* confirm){ confirm->reject(); });
+        remove->click();
+        QCOMPARE(list->topLevelItemCount(),2);
+        const auto approve = [](QMessageBox* confirm){
+            for (auto* button : confirm->buttons())
+                if (confirm->buttonRole(button)==QMessageBox::DestructiveRole) return button->click();
+            confirm->reject();
+        };
+        onDialog<QMessageBox>(*dialog,approve);
+        remove->click();
+        QCOMPARE(list->topLevelItemCount(),1);
+        QCOMPARE(list->topLevelItem(0)->text(0),QFileInfo(plate).fileName());
+        QVERIFY(summary->text().contains("共 1 项"));
+        onDialog<QMessageBox>(*dialog,approve);
+        clear->click();
+        QVERIFY(summary->text().contains("共 0 项") && !clear->isEnabled() && !remove->isEnabled());
+        QVERIFY(cache->entries().isEmpty());
+
+        auto* path = dialog->findChild<QLineEdit*>("modelCacheDirectory");
+        auto* open = dialog->findChild<QPushButton*>("modelCacheOpen");
+        auto* choose = dialog->findChild<QPushButton*>("modelCacheChoose");
+        auto* reset = dialog->findChild<QPushButton*>("modelCacheDefault");
+        auto* quota = dialog->findChild<QSpinBox*>("modelCacheQuota");
+        auto* apply = dialog->findChild<QPushButton*>("modelCacheApply");
+        QVERIFY(path && path->isReadOnly() && open && choose && reset && quota && apply);
+        QCOMPARE(QDir::fromNativeSeparators(path->text()),cache->directory());
+        QCOMPARE(quota->value(),2048);
+        const auto parent = dir.filePath("缓存 位置");
+        QVERIFY(QDir().mkdir(parent));
+        dialog->chooseDirectory(parent);
+        const auto folder = QDir(parent).filePath("EasyViewerCache");
+        QCOMPARE(cache->directory(),folder);
+        QCOMPARE(QDir::fromNativeSeparators(path->text()),folder);
+        dialog->chooseDirectory(folder);
+        QCOMPARE(cache->directory(),folder);
+        QVERIFY(reset->isEnabled() && QFileInfo(folder).isDir());
+        {
+            // Check the URL handed to the platform without launching an external app.
+            DirectoryOpener opener;
+            QDesktopServices::setUrlHandler("file", &opener, "capture");
+            const auto cleanup = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+            open->click();
+            QCOMPARE(opener.requested, QUrl::fromLocalFile(folder));
+        }
+        quota->setValue(513);
+        QVERIFY(apply->isEnabled());
+        apply->click();
+        QVERIFY(!apply->isEnabled());
+        const auto persisted = StepCacheDialog::fromSettings();
+        QCOMPARE(persisted->quotaBytes(),513LL << 20);
+        QCOMPARE(persisted->directory(),folder);
+        QCOMPARE(persisted->quotaBytes(),cache->quotaBytes());
+        dialog->reject();
+        QVERIFY(window.viewport()->document()==doc && measure(*doc,MeasureMode::Bounds).ok());
+        const auto xt = dir.filePath("triangle.x_t");
+        QFile triangle(xt);
+        const auto raw = xtSample();
+        QVERIFY(triangle.open(QIODevice::WriteOnly) && triangle.write(raw) == raw.size());
+        triangle.close();
+        for (const auto& file : {assembly,xt,assembly,xt}) {
+            opened.clear();
+            window.replaceFile(file);
+            QTRY_COMPARE(opened.size(),1);
+        }
+        QVERIFY(window.viewport()->document()->stepTimings.diskHit && stats->isEnabled());
+        shown = false;
+        onDialog<QMessageBox>(window,[&](QMessageBox* report){
+            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("源单位 m");
+            report->accept();
+        });
+        stats->trigger();
+        QVERIFY(shown);
+        StepCacheDialog reopened(persisted,&window);
+        reopened.show();
+        QTRY_VERIFY(reopened.isVisible());
+        auto* rows = reopened.findChild<QTreeWidget*>("stepCacheList");
+        QVERIFY(rows && rows->topLevelItemCount()==2);
+        for (const auto& format : {QString("STEP"),QString("X_T")}) {
+            const auto found = rows->findItems(format,Qt::MatchExactly,1);
+            QCOMPARE(found.size(),1);
+            QCOMPARE(found.first()->text(2), format == "STEP" ? QString("mm") : QString("m"));
+        }
+        saveFrame(reopened.grab().toImage(), "model-cache");
+        // Grow just the temporary cache file to exercise the UI's eviction confirmation.
+        const auto models = QDir(folder).entryList({"*.evxt"}, QDir::Files);
+        QCOMPARE(models.size(),1);
+        QVERIFY(QFile::resize(QDir(folder).filePath(models.first()),2LL << 20));
+        auto* newQuota = reopened.findChild<QSpinBox*>("modelCacheQuota");
+        auto* newApply = reopened.findChild<QPushButton*>("modelCacheApply");
+        QVERIFY(newQuota && newApply);
+        newQuota->setValue(1);
+        onDialog<QMessageBox>(reopened,[](QMessageBox* confirm){ confirm->reject(); });
+        newApply->click();
+        QCOMPARE(persisted->quotaBytes(),513LL << 20);
+        QCOMPARE(persisted->entries().size(),2);
+        onDialog<QMessageBox>(reopened,approve);
+        newApply->click();
+        QCOMPARE(StepCacheDialog::fromSettings()->quotaBytes(),1LL << 20);
+        QVERIFY(!QFileInfo::exists(QDir(folder).filePath(models.first())));
+        QVERIFY(QFileInfo::exists(xt) && window.viewport()->document()->canMeasure());
+        reopened.reject();
+        QVERIFY(QFileInfo::exists(plate) && QFileInfo::exists(assembly));
+    }
+    void stepBoundaryPreview() {
+        QTemporaryDir dir;
+        QFile source(QDir(RCV_FIXTURES).filePath("F01_mount.step"));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        auto raw=source.readAll();
+        auto shell=raw.indexOf(" = CLOSED_SHELL");
+        auto id=raw.lastIndexOf('#',shell);
+        auto edge=raw.indexOf("ORIENTED_EDGE(");
+        auto ref=raw.indexOf('#',edge);
+        QVERIFY(shell>id && id>=0 && ref>edge && edge>=0);
+        raw.replace(ref,raw.indexOf(',',ref)-ref,raw.mid(id,shell-id));
+        QFile f(dir.filePath("preview.step"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(raw),raw.size());
+        f.close();
+        MainWindow w;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto* v=w.viewport();
+        QTRY_VERIFY(v->ready());
+        QSignalSpy opened(&w,&MainWindow::opened);
+        w.replaceFile(f.fileName());
+        QTRY_COMPARE(opened.size(),1);
+        QVERIFY(v->document()->recovery && !v->document()->canMeasure());
+        QVERIFY(w.findChild<QLabel*>("modelInfo")->text().contains("仅预览"));
+        for (auto dock:{"measureDock","clipDock"})
+            QVERIFY(!w.findChild<QDockWidget*>(dock)->toggleViewAction()->isEnabled());
+        QVERIFY(w.findChild<QAction*>("exportGlb")->text().contains("部分模型"));
+        QTRY_VERIFY(v->navigationLayout().valid);
+        v->setOrientation(Orientation::Top);
+        QTRY_COMPARE(v->navigationLayout().aligned,2);
+        QTest::mouseClick(v,Qt::LeftButton,{},v->navigationLayout().center.toPoint());
+        QTRY_COMPARE(v->navigationLayout().aligned,3);
+        QVERIFY(!v->captureFrame().isNull());
+    }
+
+    void stepRecoveredMeasurement() {
+        // A plate with a damaged side wall sits below two intact, rotated
+        // instances. Recovered top sheets remain visible but cannot be picked
+        // for planar measurements, even after switching tools.
+        QTemporaryDir dir;
+        QFile source(QDir(RCV_FIXTURES).filePath("F02_platform.stp"));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        auto raw=source.readAll();
+        const auto shell=raw.indexOf(" = CLOSED_SHELL"), id=raw.lastIndexOf('#',shell);
+        const auto edge=raw.indexOf("ORIENTED_EDGE(",shell), ref=raw.indexOf('#',edge);
+        QVERIFY(shell>id && id>=0 && ref>edge && edge>shell);
+        raw.replace(ref,raw.indexOf(',',ref)-ref,raw.mid(id,shell-id));
+        QFile f(dir.filePath("recovered-assembly.step"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(raw),raw.size());
+        f.close();
+        MainWindow w;
+        w.resize(1100,760);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto* v=w.viewport();
+        QTRY_VERIFY(v->ready());
+        QSignalSpy opened(&w,&MainWindow::opened);
+        w.replaceFile(f.fileName());
+        QTRY_COMPARE(opened.size(),1);
+        QVERIFY(v->document()->recovery && v->document()->canMeasure() && !v->document()->complete);
+        QVERIFY(w.findChild<QLabel*>("modelInfo")->text().contains("可局部测量"));
+        QVERIFY(!w.findChild<QDockWidget*>("clipDock")->toggleViewAction()->isEnabled());
+        v->setClip(2,3.);
+        QVERIFY(!v->clipped());
+        v->setOrientation(Orientation::Front);
+        const auto click=[&](const gp_Pnt& p) {
+            QTest::mouseClick(v,Qt::LeftButton,{},v->project(p).toPoint());
+        };
+        const gp_Pnt plate(40.,25.,6.);
+        click(plate);
+        QVERIFY(v->selected().valid());
+        auto* tree=w.findChild<QTreeView*>("assemblyTree");
+        QVERIFY(tree->currentIndex().data().toString().contains("仅预览"));
+        auto* action=w.findChild<QDockWidget*>("measureDock")->toggleViewAction();
+        auto* panel=w.findChild<MeasurePanel*>();
+        auto* mode=w.findChild<QComboBox*>("measureMode");
+        auto* target=w.findChild<QComboBox*>("measureTarget");
+        QVERIFY(action && action->isEnabled() && mode && target && panel);
+        action->trigger();
+        QTRY_VERIFY(panel->active());
+        mode->setCurrentIndex(mode->findData(int(MeasureMode::PlaneAngle)));
+        click(plate);
+        QVERIFY(!v->hovered().valid() && !panel->first().valid());
+        mode->setCurrentIndex(mode->findData(int(MeasureMode::Minimum)));
+        target->setCurrentIndex(target->findData(int(TopAbs_SOLID)));
+        click({100.,25.,28.});
+        QVERIFY(panel->first().valid());
+        click({100.,70.,28.});
+        QVERIFY2(panel->result().ok(),qPrintable(panel->result().error));
+        QVERIFY(std::abs(panel->result().value-15.)<1.e-6);
+        QVERIFY(panel->resultText().contains("局部测量"));
+        QVERIFY(panel->annotations().first().label.contains("Local"));
+        w.findChild<QPushButton*>("measurePin")->click();
+        QCOMPARE(panel->pins().size(),1);
+        QVERIFY(panel->pins().first().label.contains("Local"));
+        QVERIFY(!v->captureFrame().isNull());
+        w.findChild<QPushButton*>("measureClearPins")->click();
+        w.close();
+    }
+
     void partialMeasurement() {
         // Keep the original fixture untouched. Remove one boundary curve from
         // a copy and pick intact circles through the viewer's actual hit tests.
@@ -1965,6 +2423,15 @@ private slots:
         auto pick = [&](gp_Pnt p){
             auto pt = v->project(p).toPoint();
             QVERIFY(v->rect().contains(pt));
+            if (v->navigationLayout().contains(pt)) {
+                moveTo(v,pt);
+                QVERIFY(!v->hovered().valid());
+                const auto center = v->rect().center();
+                drag(v,center,center + QPoint(-135,115),Qt::RightButton,{});
+                pt = v->project(p).toPoint();
+                QVERIFY(v->rect().contains(pt));
+                QVERIFY(!v->navigationLayout().contains(pt));
+            }
             moveTo(v,pt);
             QVERIFY2(v->hovered().valid(), qPrintable(QString("no hover at %1,%2").arg(pt.x()).arg(pt.y())));
             QTest::mouseClick(v,Qt::LeftButton,{},pt);
@@ -2151,6 +2618,7 @@ private slots:
         add->click();
         QCOMPARE(panel->pins().size(),1);
         QVERIFY(!panel->result().ok());
+        qInfo() << "pinned" << v->diagnostic();
         const auto pinned = v->captureFrame();
         QVERIFY(pinned != clean);
         saveFrame(pinned,"F01-one-pin");
@@ -2184,7 +2652,10 @@ private slots:
         QCOMPARE(panel->pins().size(),1);
         QCOMPARE(panel->pins().front().id,1);
         v->setOrientation(Orientation::Front);
-        QCOMPARE(v->captureFrame(),pinned);
+        qInfo() << "restored" << v->diagnostic();
+        const auto restoredFrame = v->captureFrame();
+        saveFrame(restoredFrame,"F01-restored-pin");
+        QCOMPARE(restoredFrame,pinned);
 
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -2484,7 +2955,8 @@ private slots:
         const auto bytes = xtSample();
         QVERIFY(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
         file.close();
-        MainWindow w;
+        const auto cache = std::make_shared<StepCache>(folder.filePath("cache"));
+        MainWindow w({}, systemMemory, cache);
         w.show();
         QVERIFY(QTest::qWaitForWindowExposed(&w));
         auto* v = w.viewport();
@@ -2505,6 +2977,7 @@ private slots:
             QVERIFY(box.ok() && std::abs(box.bounds.span(0) - span) < 1e-7);
         };
         verify("m",30.);
+        QCOMPARE(cache->entries().size(),1);
         QString previous;
         auto choose = [&](int index, bool byButton = false) {
             previous.clear();
@@ -2521,6 +2994,7 @@ private slots:
         QVERIFY(previous.endsWith("(m)") && w.loading() && !change->isEnabled() && !button->isEnabled());
         QTRY_VERIFY(!w.loading());
         verify("mm",.03);
+        QCOMPARE(cache->entries().size(),2);
         auto before = v->document();
         choose(-1);
         QVERIFY(previous.endsWith("(mm)") && !w.loading() && v->document() == before);
@@ -2529,6 +3003,8 @@ private slots:
         reload->trigger();
         QTRY_VERIFY(!w.loading() && v->document() != before);
         verify("mm",.03);
+
+        QVERIFY(v->document()->stepTimings.reused);
 
         // Another window, even for the same file, starts with the usual metre convention.
         w.openFile(path);
@@ -2539,6 +3015,7 @@ private slots:
             if (model && model->isVisible() && model != &w) other = model;
         }
         QVERIFY(other && other->viewport()->document()->sourceUnit == "m");
+        QVERIFY(other->viewport()->document()->stepTimings.diskHit);
         verify("mm",.03);
         QVERIFY(other->close());
         QTRY_VERIFY(other.isNull());
@@ -2559,6 +3036,7 @@ private slots:
         choose(2);
         QTRY_VERIFY(!w.loading());
         verify("inch",.762);
+        QCOMPARE(cache->entries().size(),3);
         before = v->document();
         choose(0);
         QVERIFY(previous.endsWith("(in)") && w.loading());

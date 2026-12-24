@@ -6,10 +6,10 @@
 
 ## 编译和启动
 
-本轮独立内测副本位于 `build/internal-0.1.10/EasyViewer.app`。在工程根目录执行下面的命令打开安装板。空启动用 `open build/internal-0.1.10/EasyViewer.app`。
+本轮独立内测副本位于 `build/internal-1.0.0/EasyViewer.app`。在工程根目录执行下面的命令打开安装板。空启动用 `open build/internal-1.0.0/EasyViewer.app`。
 
 ```sh
-open -a "$PWD/build/internal-0.1.10/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
+open -a "$PWD/build/internal-1.0.0/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
 ```
 
 在没有 Qt 的 Mac 上测试时，需要复制完整的独立 `.app`，保留包内框架、插件、资源及符号链接。内测包携带 Qt、OCCT 等非系统依赖，目标机无需另装 Qt、OCCT 或 Homebrew。不要只取 `Contents/MacOS/EasyViewer`。直接编译出的 `build/dev` 和 `build/release` 应用依赖开发机库。当前独立包仅限 Apple Silicon、macOS 26.0 起，使用本机临时签名，未公证，第二台 Mac 未测。
@@ -39,7 +39,7 @@ open -a "$PWD/build/dev/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
 按 ⌘O 多选文件，或把本地文件一起拖到三维视口。同一进程为每份模型保留独立窗口，可用「窗口」菜单切换或并排比较。下面的命令可将多份文件交给同一个应用。仅在刻意测试新进程时才加 `-n`。
 
 ```sh
-open -a "$PWD/build/internal-0.1.10/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD/fixtures/F03_inch.step"
+open -a "$PWD/build/internal-1.0.0/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD/fixtures/F03_inch.step"
 ```
 
 应用在后台逐份读取，底栏显示进度。旧模型仍可旋转、选择和测量。读取期间暂停截图、GLB 导出、重载和更改 X_T 单位。STL 逐份确认单位，X_T 默认按米载入。将大型装配交给视口显示时，界面可能短暂停顿。
@@ -48,7 +48,7 @@ open -a "$PWD/build/internal-0.1.10/EasyViewer.app" "$PWD/fixtures/F01_mount.ste
 
 ## 打开 X_T
 
-用 ⌘O 选择本地 .x_t 文件。按 Parasolid 米制约定直接读取，内部长度和测量结果使用毫米。若已知尺寸不符，点击右下「源单位 m…」或「文件 → 更改 X_T 源单位…」，选择米、毫米或英寸。修改会在此窗口从原文件重读，请先保存要保留的标注截图。取消或读入失败时保留旧模型。「重新载入」沿用此窗口的单位，独立打开另一份时恢复默认米。当前支持 SCH_*_30000_13006 的特定文本布局和刚性实例，上限 128 MiB。片体可单独选择、隐藏和透明。树上「部分还原」的项目可能只显示边界或近似曲面。通过右下提示查看数量。仅可量测核验过的几何。边界近似但保留原始平面的面仍可测无限平面的垂距与夹角，不能用作有限面的最小距离输入。部分还原时停用整模精确包围盒和剖切，可改用显示估算。
+用 ⌘O 选择本地 .x_t 文件。按 Parasolid 米制约定直接读取，内部长度和测量结果使用毫米。若已知尺寸不符，点击右下「源单位 m…」或「文件 → 更改 X_T 源单位…」，选择米、毫米或英寸。修改后会核对原文件并按新单位重新载入，请先保存要保留的标注截图。取消或读入失败时保留旧模型。「重新载入」沿用此窗口的单位，独立打开另一份时恢复默认米。当前支持 SCH_*_30000_13006 的特定文本布局和刚性实例，上限 128 MiB。片体可单独选择、隐藏和透明。树上「部分还原」的项目可能只显示边界或近似曲面。通过右下提示查看数量。仅可量测核验过的几何。边界近似但保留原始平面的面仍可测无限平面的垂距与夹角，不能用作有限面的最小距离输入。部分还原时停用整模精确包围盒和剖切，可改用显示估算。
 
 自动测试使用合成数据。要在本机复测已获准使用的文件，可先将本机路径放入环境变量 RCV_XT_FILE。两项测试都按米读取。第一项做几何和 GLB 回读，第二项在原生窗口操作选择与两点测量。测试只报告汇总值，临时 GLB 随测试结束删除。
 
@@ -106,9 +106,11 @@ RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contou
 
 ⌘1 至 ⌘7 依次切换前视、后视、左视、右视、俯视、底视、等轴测。核对前视的 X 向右、Y 向上和俯视的 −Z 向上。窄窗可展开「视图方向」查看全部图示。
 
-原生验收可单独运行 `./build/release/rcv_gui_tests orientationControls largeNavigation`。在本机设置 STEP_FILE 为获准使用的文件路径后，运行 `./build/release/rcv_bench --model "$STEP_FILE" --repeat`。匿名报告包含首次打开、表面拾取、静止 1.3 秒重绘次数、连续旋转 30 秒、同窗重开 5 次及再次拾取。文件未变化时复用一份内存快照，重启应用后重新转换。保持视口大小和供电条件一致，测试时勿拖动窗口。
+原生验收可单独运行 `./build/release/rcv_gui_tests stagedDisplay orientationControls largeNavigation gizmoNavigation measurement`。本机大装配用下文专项复核中的命令。省略 `--repeat` 可只做一次加载和交互。匿名报告含首帧、进程内存峰值、表面拾取、静止 1.3 秒重绘次数、六向点选和圆盘连续旋转 30 秒。加 --repeat 还会同窗重开 5 次并再次拾取。超过 256 MiB 的 STEP 每轮重新转换，需预留时间和内存。保持视口大小和供电条件一致，测试时勿拖动窗口。
 
 ## Release 与内测副本
+
+1.0.0 的独立构建使用 `build/v1-release`，保留旧版构建。本机 ZIP 的生成与解压复核见 [发布流程](docs/08-release.md#100-版本与-github-release)。下面的通用命令使用常规预设和另一份暂存目录。
 
 在登录桌面的 Mac 上，性能入口会在本地按顺序打开合成文件，使用真实视口连续旋转至少 30 秒，并在独立窗口交替开关 20 轮。可另加 `--isolate` 对比同窗口换模与新建窗口，或 `--cycles-only` 只测关窗。打包步骤在新的暂存目录工作，不覆盖已有副本。每次重做请换个未使用的目录名。
 
@@ -121,14 +123,52 @@ python3 tools/audit_bundle.py build/local-review/EasyViewer.app
 open "$PWD/build/local-review/EasyViewer.app"
 ```
 
-原生测试入口是 `./build/release/rcv_gui_tests`，可按需指定 mouseNavigation、nativeView、orientationControls、measureToolbar、multipleFiles、memoryGuard、transactions、slowOpen、assembly、largeNavigation、faceHighlight、partialMeasurement、midpointSnap、measurement、review、section、exchange、closeWindows。部署脚本按这台 Mac 的 Homebrew 布局工作，处理副本的动态库、资源、查看器声明、许可清单及本机 ad hoc 签名。图标直接使用提供的 Cube 10 Loupe ICNS。SVG 一并保存在 resources/macos 下。用 `cmake --build --preset dev --target inspect_icon` 可将各分辨率解到 build/dev 检查。应用标识与旧文件兼容性见 [EasyViewer 更名记录](docs/10-easyviewer-rename.md)。
+原生测试入口是 `./build/release/rcv_gui_tests`，可按需指定 mouseNavigation、nativeView、gizmoNavigation、stagedDisplay、orientationControls、measureToolbar、multipleFiles、memoryGuard、transactions、slowOpen、assembly、largeNavigation、faceHighlight、partialMeasurement、midpointSnap、measurement、review、section、exchange、closeWindows。部署脚本按这台 Mac 的 Homebrew 布局工作，处理副本的动态库、资源、查看器声明、许可清单及本机 ad hoc 签名。图标直接使用提供的 Cube 10 Loupe ICNS。SVG 一并保存在 resources/macos 下。用 `cmake --build --preset dev --target inspect_icon` 可将各分辨率解到 build/dev 检查。应用标识与旧文件兼容性见 [EasyViewer 更名记录](docs/10-easyviewer-rename.md)。
 
 单独复核局部测量与标注可运行 `./build/release/rcv_gui_tests partialMeasurement measurement`。前者从合成安装板生成缺少一条边曲线的临时副本，点选完好孔边测量。后者在等轴测视图中检查 ΔX 红、ΔY 绿、ΔZ 蓝，核对 D、交换 A/B 及小数位。选点后即可看到线条和读数，点击「固定」可在下一轮测量时保留。
 
-本机只保留最新验证通过的内测包及同版本的 `dev`、`release` 构建。每次核验新包版本、签名及 SHA256SUMS 后，逐项确认 `build/` 中的旧编译目录、旧内测包及多余的暂存副本，用 `/usr/bin/trash` 将它们移至废纸篓。保留原始输入、验收基线、测试代码、当前验证记录和源文档。旧测试过程文件按需清理。
+每次清理前先核验独立包版本、签名、SHA256SUMS 和 ZIP 解压结果。保留原始输入、验收基线、测试代码、当前验证记录和源文档。
+
+## 1.0.0 缓存专项复核
+
+正向 X、Y、Z 始终绘制，负向平时只显示圆圈，悬停才显示文字。端点自然遮挡。正对某个轴时再点圆心可翻面，例如俯视点 Y 进入底视，再点圆心回到俯视。
+
+遇到 STEP 边界错引时，程序会先核查影响范围，能安全隔离时才保留其余几何。若底栏显示「部分模型 · 可局部测量」，按 M 可测量通过核验的原始几何。查看装配树和底栏，区分完整零件、仅能局部测量的零件和仅预览的片体。恢复片体及其边点不能吸附、测量或用于辅助构造。整模精确包围盒和剖切仍停用，导出 GLB 需确认缺失。若无可核验的对象，底栏会显示「部分模型 · 仅预览」。完整几何需在源 CAD 修复后重新导出。
+
+### 管理模型缓存
+
+「文件 → 管理模型缓存…」列出 STEP 和 X_T 的文件名、格式、源单位、大小及写入时间。「帮助 → 模型加载统计…」显示本次是解析原文件、命中磁盘缓存还是复用当前会话，并列出实际用时。
+
+- **位置**　选中路径即可复制。点「打开」在 Finder 查看。默认沿用 `~/Library/Caches/EasyViewer/EasyViewer/step/`，兼容 0.1.13 的 STEP 缓存。点「更改…」选择本地文件夹，应用使用其中的 `EasyViewerCache` 专属目录。选中该目录本身也可再次使用。切换位置不会迁移或删除原缓存。「恢复默认目录」仅重置位置。外接盘不可用时仍可从原文件加载。
+- **容量**　输入 1–262144 MiB 后点「应用容量」。默认 2048 MiB（2 GiB），两种格式合计最多 256 项。超限优先移除较早写入的条目。更改设置需要移除已有条目时先提示确认。目录、容量和开关在重启后保留。
+- **隐私**　缓存默认开启，含文件名、装配、几何、网格、样式和测量权限，未加密。请使用可信、非云同步的本地目录。处理敏感模型前可关闭磁盘缓存，已有条目仍保留。「删除所选」和「清空缓存…」仅作用于当前目录的缓存，不影响源文件及已打开的模型。
+- **匹配**　每次打开仍需可读的本地源文件。内容相同且导入设置一致时，改名也可复用。X_T 按米、毫米和英寸分别缓存。STEP 超过 256 MiB 跳过缓存，X_T 导入上限为 128 MiB。显示超过 800 万个三角形、单项超过 1 GiB 或资源不足时可能跳过缓存。
+
+专项复测用 `ctest --preset release -R "^step_cache$"` 和 `./build/release/rcv_gui_tests stepCacheManagement xtUnits`。测试在临时目录生成 X_T 和缓存，目录打开测试拦截 file URL，不启动 Finder。
+
+### STEP 加载基准
+
+仅在本机将 STEP_FILE 指向获准的原件。基准进程默认不读写应用缓存。通过 --cache-dir 指定新的专用临时目录，两次调用分别验证写入和跨进程命中。临时目录含原始几何，完成后仅清理本次创建的目录。--verify-local 适合含可测直线边的装配，核对实际边长和端点距离，抽测直径、局部限制与预览拒测。配合 --repeat 还会在交互测试结束后通过真实视口点选直边，核对工具栏结果。单独验证仅预览文件时省略此参数。
+
+```sh
+./build/release/rcv_gui_tests stepCacheManagement stepBoundaryPreview stepRecoveredMeasurement partialMeasurement gizmoNavigation
+cache_dir="$(mktemp -d)"
+./build/release/rcv_bench --model "$STEP_FILE" --cache-dir "$cache_dir" --verify-local --open-only
+./build/release/rcv_bench --model "$STEP_FILE" --cache-dir "$cache_dir" --verify-local --repeat
+```
+
+用独立进程依次比较无磁盘缓存的首次打开，保持相同供电、前台状态和视口。等待内存压力正常后再执行下一条。上限包含调用线程，实际分档见 stepStages。统计首帧时保留等待用时，单列压力等待、后台或遮挡样本。openSample 按秒记录，系统交换量反映全机。localOpen 的 reused 是同会话复用，diskHit 是读磁盘。两者均为假才是原文件转换。不要清除操作系统缓存。
+
+```sh
+EASYVIEWER_STEP_THREADS=1 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
+EASYVIEWER_STEP_THREADS=2 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
+EASYVIEWER_STEP_THREADS=4 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
+```
+
+需要退回更保守的行为时，可对单个本地进程设置环境变量 `EASYVIEWER_STEP_RECOVERY=solid`，仅隔离受损实体，或 `EASYVIEWER_STEP_RECOVERY=off` 禁用错引恢复。两者均保留常规读取校验。取消变量后恢复默认策略。不开启任何向外发送的诊断。
 
 ## 数据边界
 
 只在本机处理模型。STEP 首轮接受有明确长度单位、自包含且具有原始几何的文件，外链、单位不明或只有三角面的 STEP 会被拒绝。所有计算采用毫米和原始右手坐标。标准相机以 +Y 向上，选取装配实例时采用其世界位置。点到平面和夹角依据无限平面，实体间隙和圆边最小距使用有限几何。外形尺寸按世界轴向计算，整模范围包含隐藏件。
 
-使用测试数据和获准的本地副本。不要把真实供应商模型、标注截图或含个人路径的构建日志发到仓库。当前构建仅供本机内测，未完成 Developer ID 签名、公证及第二台 Mac 验收。
+使用测试数据和获准的本地副本。不要把真实供应商模型、标注截图或含个人路径的构建日志发到仓库。本页脚本生成本机验证包。1.0.0 公开附件的 Mac 应用仍未完成 Developer ID 签名、公证及第二台 Mac 验收。

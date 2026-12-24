@@ -798,12 +798,14 @@ void MeasurePanel::refreshPins() {
         pin.visible = !hidden_.intersects(pin.nodes);
         const auto id = "#" + QString::number(pin.id) + "  ";
         const auto value = mainValue(pin.result);
+        const bool local = document_->recovery && pin.result.category != "display_approx";
         // OCCT's default annotation font may lack Chinese and degree symbols.
-        pin.label = id + QString(value).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
+        pin.label = id + (local ? "Local  " : "") +
+                    QString(value).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
         pin.axisLabels = components(pin.result);
         auto* item = pinList_->item(i);
         const auto title = mode_->itemText(mode_->findData(int(pin.result.mode)));
-        QString text = id + title + "   " + value;
+        QString text = id + (local ? tr("局部测量 · ") : QString{}) + title + "   " + value;
         if (!pin.visible) text += tr("\n关联零件已隐藏，标注暂停显示");
         item->setText(text);
         const auto info = text + "\n" + details(pin.result, item->data(Qt::UserRole + 1).toBool())
@@ -877,7 +879,8 @@ QVector<Pinned> MeasurePanel::annotations() const {
     if (active_ && !isGuide(building_) && document_ && result_.ok() && result_.generation == document_->generation) {
         const auto prefix = result_.mode == Mode::EdgeLength ? "L  "
                           : result_.mode == Mode::PlaneAngle || result_.mode == Mode::Bounds ? "" : "D  ";
-        const auto label = prefix + mainValue(result_).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
+        const auto local = document_->recovery && result_.category != "display_approx" ? QStringLiteral("Local  ") : QString{};
+        const auto label = local + prefix + mainValue(result_).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
         shown.prepend(Pinned{0, result_, {}, label, true, components(result_)});
     }
     return shown;

@@ -66,12 +66,23 @@ public:
         case Qt::UserRole: return i;
         case Qt::UserRole + 1: return node.name + " #" + QString::number(i + 1);
         case Qt::CheckStateRole: return state.row(i).check;
-        case Qt::ToolTipRole:
-            return "<p>" + path(i).toHtmlEscaped() + "<br>" + node.id.toHtmlEscaped()
-                + (node.geometryOmitted ? tr("<br>部分几何缺失或仅供预览，无法测量此项的整体外形。") : QString{})
-                + "</p>";
+        case Qt::ToolTipRole: {
+            QString access;
+            if (document->recovery && !node.shape.IsNull()) {
+                switch (document->stepAccess(node)) {
+                case StepAccess::Full: access = tr("<br>可在原始几何上精确测量。"); break;
+                case StepAccess::Local: access = tr("<br>仅已核验的局部几何可测，无法测量此项的整体外形。"); break;
+                case StepAccess::Preview: access = tr("<br>仅供预览，不能精确测量或构造辅助几何。"); break;
+                }
+            } else if (node.geometryOmitted) {
+                access = tr("<br>部分几何缺失或仅供预览，无法测量此项的整体外形。");
+            }
+            return "<p>" + path(i).toHtmlEscaped() + "<br>" + node.id.toHtmlEscaped() + access + "</p>";
+        }
         case Qt::DisplayRole:
-            return (node.geometryOmitted ? (document->sourceFormat == "X_T" ? tr("[部分还原] ") : tr("[缺失几何] ")) : QString{})
+            return (document->recovery && !node.shape.IsNull() && document->stepAccess(node) == StepAccess::Preview
+                    ? tr("[仅预览] ") : node.geometryOmitted
+                    ? (document->sourceFormat == "X_T" ? tr("[部分还原] ") : tr("[缺失几何] ")) : QString{})
                 + node.name + "  #" + QString::number(i + 1)
                 + (state.transparent().contains(i) ? tr("  ·  65% 透明") : QString{});
         default: return {};

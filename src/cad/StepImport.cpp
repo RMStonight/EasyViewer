@@ -1,3 +1,19 @@
+#include "cad/StepTopologyPlan.h"
+#include <StepShape_OrientedEdge.hxx>
+#include <StepShape_EdgeLoop.hxx>
+#include <TransferBRep.hxx>
+#include <Transfer_TransientProcess.hxx>
+#include <BRepTools.hxx>
+#include <QDateTime>
+#include <QCryptographicHash>
+#include <streambuf>
+#ifdef Q_OS_MACOS
+#include <malloc/malloc.h>
+#endif
+#include "core/ImportPolicy.h"
+#include "cad/StepMeshPlan.h"
+#include "cad/StepParallel.h"
+#include <Standard_OutOfMemory.hxx>
 #include "cad/StepImport.h"
 #include "cad/BodySelection.h"
 #include "core/LocalPath.h"
@@ -7,6 +23,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
+#include <QScopeGuard>
 
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -17,6 +34,7 @@
 #include <Interface_Check.hxx>
 #include <Interface_CheckIterator.hxx>
 #include <Message_ProgressIndicator.hxx>
+#include <OSD_Chronometer.hxx>
 #include <Precision.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPConstruct_ExternRefs.hxx>
@@ -29,11 +47,18 @@
 #include <StepBasic_SiUnitAndLengthUnit.hxx>
 #include <StepBasic_SiUnitAndPlaneAngleUnit.hxx>
 #include <StepData_StepModel.hxx>
+#include <StepData_UndefinedEntity.hxx>
 #include <StepGeom_CartesianPoint.hxx>
 #include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
 #include <StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext.hxx>
 #include <StepRepr_GlobalUnitAssignedContext.hxx>
+#include <StepRepr_SpecifiedHigherUsageOccurrence.hxx>
+#include <StepVisual_StyledItem.hxx>
+#include <StepRepr_ShapeAspect.hxx>
 #include <StepShape_EdgeCurve.hxx>
+#include <StepShape_FaceBound.hxx>
+#include <StepShape_FaceSurface.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
 #include <StepShape_VertexPoint.hxx>
 #include <TDF_Tool.hxx>
@@ -70,6 +95,23 @@ struct XdeStorage {
 
 namespace {
 
+// Includes OCCT's worker threads. Time spent waiting for memory or being
+// descheduled shows up in elapsed time, but not in this process CPU counter.
+qint64 processCpuNs() {
+    double user = 0, system = 0;
+    OSD_Chronometer::GetProcessCPU(user, system);
+    return qint64((user + system) * 1e9);
+}
+
+// OCCT consumes this input sequentially. Keep one copy even on libc++
+// versions whose stringstream copies an rvalue string.
+class PreviewBuffer final : public std::streambuf {
+public:
+    explicit PreviewBuffer(std::string& data) {
+        setg(data.data(),data.data(),data.data()+data.size());
+    }
+};
+
 struct Failure {
     ImportError code;
     QString message;
@@ -77,7 +119,12 @@ struct Failure {
 
 class BreakIndicator final : public Message_ProgressIndicator {
 public:
-    explicit BreakIndicator(const std::function<bool()>& stop) : stop_(stop) {}
+    BreakIndicator(const std::function<bool()>& stop, ImportPolicy* policy) : policy(policy), stop_(stop) {}
+    ImportPolicy* policy;
+    void gate(const QString& name, quint64 extra) {
+        check();
+        if (policy && !policy->checkpoint(name, extra)) check();
+    }
 
     void reportTransfer(const std::function<void(QString)>& callback) {
         transfer_ = callback;
@@ -85,13 +132,17 @@ public:
     }
 
     void check() {
+        if (policy && policy->stopped())
+            throw Failure{ImportError::ResourceLimit, policy->error()};
         if (UserBreak())
             throw Failure{ImportError::Cancelled, {}};
     }
 
 private:
-    bool UserBreak() override { return stop_ && stop_(); }
+    bool UserBreak() override { return (policy && policy->stopped()) || (stop_ && stop_()); }
+    const std::thread::id owner_=std::this_thread::get_id();
     void Show(const Message_ProgressScope&, bool) override {
+        if (policy && std::this_thread::get_id()==owner_ && !policy->pauseIfNeeded()) return;
         if (!transfer_) return;
         const auto percent = int(GetPosition() * 100);
         if (percent <= last_ || percent >= 100 || sinceUpdate_.elapsed() < 200) return;
@@ -99,7 +150,7 @@ private:
         sinceUpdate_.restart();
         transfer_(QStringLiteral("正在转换 STEP 几何… %1%").arg(percent));
     }
-    const std::function<bool()>& stop_;
+    std::function<bool()> stop_;
     std::function<void(QString)> transfer_;
     int last_ = 0;
     QElapsedTimer sinceUpdate_;
@@ -167,7 +218,9 @@ bool hasCartesianPoint(const Handle(StepShape_Vertex)& vertex) {
     return point && Handle(StepGeom_CartesianPoint)::DownCast(point->VertexGeometry());
 }
 
-void checkRecords(const Interface_CheckIterator& checks, Document& doc, BreakIndicator& indicator) {
+StepIssues checkRecords(const Interface_CheckIterator& checks, Document& doc, BreakIndicator& indicator,
+                        const Handle(StepData_StepModel)& model) {
+    StepIssues issues;
     const Failure invalid{ImportError::InvalidInput, "STEP 中有无法可靠解析的记录，请检查模型或重新导出。"};
     bool warnings = false;
     int degreeUnits = 0, missingCurves = 0;
@@ -192,15 +245,35 @@ void checkRecords(const Interface_CheckIterator& checks, Document& doc, BreakInd
             ++degreeUnits;
             continue;
         }
+        auto record = [&](StepIssue issue) {
+            int label = model->IdentLabel(check->Entity());
+            if (label<=0 || issues.size()>=4096 || !issues.emplace(label,issue).second) throw invalid;
+        };
+        if (Handle(StepShape_OrientedEdge)::DownCast(check->Entity())
+            && message.endsWith("(edge_element) : Entity has illegal type")) {
+            record(StepIssue::EdgeElement);
+            continue;
+        }
+        if (Handle(StepShape_EdgeLoop)::DownCast(check->Entity())
+            && message.endsWith("(oriented_edge) : Entity has illegal type")) {
+            record(StepIssue::LoopMember);
+            continue;
+        }
         const auto edge = Handle(StepShape_EdgeCurve)::DownCast(check->Entity());
         // A missing or invalid same_sense adds a second failure above.
         if (edge && message.endsWith("(edge_geometry) not an Entity") && !edge->EdgeGeometry()
             && hasCartesianPoint(edge->EdgeStart()) && hasCartesianPoint(edge->EdgeEnd())) {
+            record(StepIssue::MissingCurve);
             ++missingCurves;
             continue;
         }
         throw invalid;
     }
+    if (int(issues.size())>missingCurves) {
+        if (warnings || doc.recovery) throw UnsafeTopology{};
+        return issues;
+    }
+    if (doc.recovery && (warnings || missingCurves)) throw UnsafeTopology{};
     if (degreeUnits)
         doc.warnings.append(QStringLiteral("%1 处平面角单位缺少量纲引用，已核实度到弧度的换算。").arg(degreeUnits));
     if (missingCurves) {
@@ -209,6 +282,7 @@ void checkRecords(const Interface_CheckIterator& checks, Document& doc, BreakInd
     }
     if (warnings)
         doc.warnings.append("STEP 解析存在警告，请核对源文件。");
+    return {};
 }
 
 // OCCT can return a positive length even for a LENGTH_UNIT based on radians,
@@ -269,17 +343,36 @@ QString lengthUnit(const Handle(StepRepr_GlobalUnitAssignedContext)& units,
     return name;
 }
 
-void readUnits(STEPControl_Reader& reader, Document& doc, BreakIndicator& indicator) {
+struct StepFeatures {
+    bool shuo = false, styles = false, aspects = false;
+    void observe(const Handle(Standard_Transient)& entity) {
+        if (shuo && styles && aspects) return;
+        // A newer or unrecognized STEP entity needs the full reader.
+        if (!entity || entity->IsKind(STANDARD_TYPE(StepData_UndefinedEntity))) {
+            shuo = styles = aspects = true;
+            return;
+        }
+        shuo = shuo || entity->IsKind(STANDARD_TYPE(StepRepr_SpecifiedHigherUsageOccurrence));
+        styles = styles || entity->IsKind(STANDARD_TYPE(StepVisual_StyledItem));
+        aspects = aspects || entity->IsKind(STANDARD_TYPE(StepRepr_ShapeAspect));
+    }
+};
+
+StepFeatures readUnits(STEPControl_Reader& reader, Document& doc, BreakIndicator& indicator, bool transferring) {
     // A file-level list alone can hide a missing unit in one subassembly.
     const auto model = reader.StepModel();
     const Failure unknown{ImportError::UnitUnknown, "无法确认 STEP 单位，请按明确单位重新导出。"};
     using ContextWithTolerance = StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx;
     using Context = StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext;
     QStringList names;
+    StepFeatures features;
     for (int i = 1; i <= model->NbEntities(); ++i) {
         if (i % 4096 == 0)
             indicator.check();
-        const auto rep = Handle(StepShape_ShapeRepresentation)::DownCast(model->Value(i));
+        const auto& entity = model->Value(i);
+        // The diagnostic pass of a recovery checks units but never transfers.
+        if (transferring) features.observe(entity);
+        const auto rep = Handle(StepShape_ShapeRepresentation)::DownCast(entity);
         if (rep.IsNull())
             continue;
         const auto ctx = rep->ContextOfItems();
@@ -309,6 +402,7 @@ void readUnits(STEPControl_Reader& reader, Document& doc, BreakIndicator& indica
     doc.sourceUnit = names.join(" / ");
     if (names.size() > 1)
         doc.warnings.append("文件使用多种长度单位，已由 STEP 读取器按各自上下文转换到 mm。");
+    return features;
 }
 
 QString entry(const TDF_Label& label) {
@@ -374,11 +468,140 @@ TopoDS_Shape displayedGeometry(const TopoDS_Shape& shape, const TopTools_MapOfSh
     return visible;
 }
 
+// Capture provenance before destroying the transfer process. A TShape is a
+// definition identity only. The published permission set uses world shapes.
+struct PreviewGeometry {
+    TopTools_MapOfShape sheets, affected, original, excluded;
+    bool traced = false;
+    bool uncertain = false;
+    static TopoDS_Shape key(const TopoDS_Shape& shape) { return shape.Located({}); }
+
+    static bool intactBounds(const Handle(StepShape_FaceSurface)& face) {
+        if (!face->FaceGeometry() || !face->NbBounds()) return false;
+        for (int i=1; i<=face->NbBounds(); ++i) {
+            const auto bound = face->BoundsValue(i);
+            if (!bound || !bound->Bound()) return false;
+            const auto loop = Handle(StepShape_EdgeLoop)::DownCast(bound->Bound());
+            if (!loop) continue; // e.g. VERTEX_LOOP at a pole
+            for (int j=1; j<=loop->NbEdgeList(); ++j) {
+                const auto oriented = loop->EdgeListValue(j);
+                if (!oriented || !oriented->EdgeElement()) return false;
+                const auto edge = Handle(StepShape_EdgeCurve)::DownCast(oriented->EdgeElement());
+                if (edge && !edge->EdgeGeometry()) return false;
+            }
+        }
+        return true;
+    }
+
+    void bind(const Handle(StepData_StepModel)& model, const Handle(Transfer_TransientProcess)& process,
+              const StepTopologyPlan& plan, BreakIndicator& stop) {
+        traced = true;
+        stop.gate("核验测量来源", 32ull << 20);
+        for (int i=1; i<=model->NbEntities(); ++i) {
+            if (i%8192==0) stop.check();
+            const auto& entity=model->Value(i);
+            int id=model->IdentLabel(entity);
+            bool sheet=plan.sheets.contains(id);
+            if (!sheet && !plan.affectedItems.contains(id)) {
+                TopAbs_ShapeEnum type;
+                if (const auto edge = Handle(StepShape_EdgeCurve)::DownCast(entity)) {
+                    if (!edge->EdgeGeometry()) continue;
+                    type = TopAbs_EDGE;
+                } else if (const auto face = Handle(StepShape_FaceSurface)::DownCast(entity)) {
+                    if (!intactBounds(face)) continue;
+                    type = TopAbs_FACE;
+                } else if (Handle(StepShape_VertexPoint)::DownCast(entity)) type = TopAbs_VERTEX;
+                else if (Handle(StepShape_ManifoldSolidBrep)::DownCast(entity)) type = TopAbs_SOLID;
+                else continue;
+                const auto shape = TransferBRep::ShapeResult(process,entity);
+                if (!shape.IsNull() && shape.ShapeType()==type) original.Add(key(shape));
+                continue;
+            }
+            auto converted=TransferBRep::ShapeResult(process,entity);
+            if (converted.IsNull()) { uncertain=true; continue; }
+            for (TopExp_Explorer it(converted,TopAbs_FACE); it.More(); it.Next()) {
+                auto face=key(it.Current());
+                affected.Add(face);
+                if (sheet && sheets.Add(face)) {
+                    // A recovered sheet can still contain valid-looking
+                    // native edges and vertices. Never snap to those either.
+                    for (auto type : {TopAbs_EDGE,TopAbs_VERTEX})
+                        for (TopExp_Explorer sub(face,type); sub.More(); sub.Next())
+                            excluded.Add(key(sub.Current()));
+                }
+            }
+        }
+        // If OCCT changed shape identity, validate every open face below.
+        uncertain |= size_t(sheets.Extent())!=plan.sheets.size();
+    }
+
+    // Assign only after body splitting, so a transformed child cannot inherit
+    // a sibling's permissions. A missing link forbids a precise result on the
+    // enclosing face/solid, while independently sourced subshapes stay usable.
+    bool grant(Occurrence& node, BreakIndicator& stop) const {
+        if (node.shape.IsNull()) return false;
+        auto allowed = std::make_shared<TopTools_MapOfShape>();
+        const auto rigid = [](const TopLoc_Location& placement) {
+            const auto& tr = placement.Transformation();
+            if (!qFuzzyCompare(tr.ScaleFactor(),1.)) return false;
+            for (int i=1; i<=3; ++i) for (int j=1; j<=4; ++j)
+                if (!std::isfinite(tr.Value(i,j))) return false;
+            return true;
+        };
+        int visits = 0;
+        auto collect = [&](auto&& self, const TopoDS_Shape& s, int depth) -> bool {
+            if ((++visits & 4095)==0) stop.check();
+            if (depth>=128) return false;
+            const auto identity = key(s);
+            if (sheets.Contains(identity)) return false;
+            const auto type = s.ShapeType();
+            const bool target = type==TopAbs_VERTEX || type==TopAbs_EDGE ||
+                                type==TopAbs_FACE || type==TopAbs_SOLID;
+            bool valid = !excluded.Contains(identity) && (!target || !traced || original.Contains(identity));
+            for (TopoDS_Iterator it(s); it.More(); it.Next())
+                valid &= self(self,it.Value(),depth+1);
+            if (valid && (target || type==TopAbs_COMPOUND || type==TopAbs_COMPSOLID))
+                allowed->Add(s);
+            return valid;
+        };
+        const bool all = !uncertain && rigid(node.localToWorld) && rigid(node.shape.Location())
+                         && collect(collect,node.shape,0);
+        if (all && !node.geometryOmitted) return true;
+        node.measurementGeometry = std::move(allowed);
+        return !node.measurementGeometry->IsEmpty();
+    }
+};
+
+bool validSheet(const TopoDS_Face& face) {
+    try {
+        if (BRepTools::OuterWire(face).IsNull() || !BRepCheck_Analyzer(face,true,false).IsValid()) return false;
+        TopLoc_Location loc;
+        const auto& mesh=BRep_Tool::Triangulation(face,loc);
+        if (!mesh) return false;
+        bool area=false;
+        for (int i=1;i<=mesh->NbNodes();++i) {
+            const auto p=mesh->Node(i).Transformed(loc.Transformation());
+            for (int j=1;j<=3;++j)
+                if (!std::isfinite(p.Coord(j)) || Precision::IsInfinite(p.Coord(j))) return false;
+        }
+        for (int i=1;i<=mesh->NbTriangles();++i) {
+            int a,b,c;
+            mesh->Triangle(i).Get(a,b,c);
+            if (std::min({a,b,c})<1 || std::max({a,b,c})>mesh->NbNodes()) return false;
+            gp_Vec u(mesh->Node(a),mesh->Node(b)), v(mesh->Node(a),mesh->Node(c));
+            if (u.Crossed(v).SquareMagnitude()<=1.e-28) return false;
+            area=true;
+        }
+        return area;
+    } catch (const Standard_OutOfMemory&) { throw; }
+      catch (const Standard_Failure&) { return false; }
+}
+
 class Walker {
 public:
-    Walker(Document& result, BreakIndicator& indicator, bool large,
+    Walker(Document& result, PreviewGeometry& preview, BreakIndicator& indicator, bool large,
            const std::function<void(QString)>& progress)
-        : result_(result), indicator_(indicator), large_(large), progress_(progress),
+        : result_(result), preview_(preview), indicator_(indicator), large_(large), progress_(progress),
           colors_(XCAFDoc_DocumentTool::ColorTool(result.xde->document->Main())) {}
 
     void run() {
@@ -395,10 +618,27 @@ public:
             result_.warnings.append(QStringLiteral("有 %1 个曲面无法生成有效显示网格，已排除这些面（按零件定义计）。").arg(omitted_));
         if (empty_)
             result_.warnings.append(QStringLiteral("已跳过 %1 个没有可显示几何的零件实例。").arg(empty_));
-        if (!result_.complete) {
-            result_.partialMeasurement = true;
-            result_.warnings.append("精确测量仅限校验通过的局部几何。整模精确包围盒和剖切已停用，世界包围盒可切换「显示估算」。GLB 仅包含已导入的部分模型。");
+        if (result_.complete) return;
+        QElapsedTimer permissions;
+        permissions.start();
+        int eligible = 0;
+        for (auto& node : result_.nodes) {
+            indicator_.check();
+            if (preview_.grant(node,indicator_)) ++eligible;
         }
+        result_.stepTimings.permissionNs = permissions.nsecsElapsed();
+        result_.partialMeasurement = eligible > 0;
+        if (result_.recovery) {
+            const auto& t=*result_.recovery;
+            if (!result_.displayFaceCount || !t.affectedInstances || t.retained>t.submitted) throw UnsafeTopology{};
+            result_.warnings.prepend(QStringLiteral("部分模型 · %1 处边界错引，%2 条缺曲线边。直接影响 %3 个面，隔离 %4 个实体、%5 个开壳。"
+                "片体候选 %6 面，送入转换 %7 面，确认保留 %8 面。%9 个零件实例标记为不完整。恢复片体仅供查看，不能测量或构造辅助几何。")
+                .arg(t.wrongReferences).arg(t.missingCurves).arg(t.badFaces).arg(t.solids).arg(t.openShells)
+                .arg(t.candidates).arg(t.submitted).arg(t.retained).arg(t.affectedInstances));
+        }
+        result_.warnings.append(eligible
+            ? QStringLiteral("%1 个叶实例有可测原始几何，精确测量仅限校验通过的局部对象。整模精确包围盒和剖切已停用，世界包围盒可切换「显示估算」。GLB 仅包含已导入的部分模型。").arg(eligible)
+            : QStringLiteral("未能核验可测几何，仅供查看。已停用测量和剖切。GLB 仅包含已导入的部分模型。"));
     }
 
 private:
@@ -407,6 +647,7 @@ private:
         qint64 faces = 0;
         qint64 triangles = 0;
         int solids = 0;
+        bool affected = false;
         QVector<ShapeColor> styles;
     };
 
@@ -419,6 +660,8 @@ private:
             const auto& mesh = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), loc);
             if (mesh.IsNull() || mesh->NbTriangles() <= 0)
                 throw Failure{ImportError::ConversionFailed, "显示网格不完整，请检查模型中的曲面。"};
+            if (result_.recovery && preview_.affected.Contains(PreviewGeometry::key(it.Current())))
+                part.affected=true;
             ++part.faces;
             part.triangles += mesh->NbTriangles();
         }
@@ -477,10 +720,13 @@ private:
         node.localToWorld = parentWorld * node.localToParent;
         if (!assembly && !localShape.IsNull()) {
             node.shape = localShape.Moved(node.localToWorld);
+            QElapsedTimer clock;
+            clock.start();
             Quantity_Color instanceColor;
-            if (!node.color && (colors_->GetInstanceColor(node.shape, XCAFDoc_ColorSurf, instanceColor)
+            if (result_.stepTimings.shuo && !node.color && (colors_->GetInstanceColor(node.shape, XCAFDoc_ColorSurf, instanceColor)
                                 || colors_->GetInstanceColor(node.shape, XCAFDoc_ColorGen, instanceColor)))
                 node.color = instanceColor;
+            result_.stepTimings.styleNs += clock.nsecsElapsed();
         }
         if (!node.color)
             node.color = colorOf(def);
@@ -511,7 +757,20 @@ private:
         } else {
             auto found = prepared_.find(node.definitionId);
             if (found == prepared_.end()) {
+                QElapsedTimer partTime;
+                partTime.start();
+                auto& timing = result_.stepTimings;
+                const auto check = timing.topologyNs, mesh = timing.meshNs;
                 found = prepared_.insert(node.definitionId, definition(def, localShape));
+                StepDefinitionTime rec{++timing.definitions, int(found.value().faces),
+                    timing.topologyNs - check, timing.meshNs - mesh, partTime.nsecsElapsed()};
+                auto& slow = timing.slowest;
+                if (slow.size() < 8 || rec.totalNs > slow.back().totalNs) {
+                    auto pos = std::lower_bound(slow.begin(), slow.end(), rec,
+                        [](const auto& a, const auto& b){ return a.totalNs > b.totalNs; });
+                    slow.insert(pos, rec);
+                    if (slow.size() > 8) slow.removeLast();
+                }
                 if (progress_ && sinceUpdate_.elapsed() >= 250) {
                     progress_(QStringLiteral("正在准备显示… 已处理 %1 个零件定义").arg(prepared_.size()));
                     sinceUpdate_.restart();
@@ -520,16 +779,20 @@ private:
             const auto& part = found.value();
             const auto& display = part.shape;
             if (!display.IsNull()) {
-                node.geometryOmitted = !display.IsSame(localShape);
+                node.geometryOmitted = !display.IsSame(localShape) || part.affected || preview_.uncertain;
+                if (node.geometryOmitted && result_.recovery) ++result_.recovery->affectedInstances;
                 if (node.geometryOmitted)
                     node.shape = display.Moved(node.localToWorld);
                 // Incomplete documents have no reportable overall extents.
                 // Use a display box only for focus. G08 always recomputes
                 // eligible local extents from the original B-Rep in Measure.
+                QElapsedTimer clock;
+                clock.start();
                 if (result_.complete)
                     BRepBndLib::AddOptimal(node.shape, box, false, false);
                 else
                     BRepBndLib::Add(node.shape, box);
+                result_.stepTimings.boundsNs += clock.nsecsElapsed();
             }
             if (box.IsVoid()) {
                 ++empty_;
@@ -543,7 +806,23 @@ private:
             result_.displayFaceCount += part.faces;
             node.displayTriangleCount = part.triangles;
             result_.displayTriangleCount += part.triangles;
+            const bool splitPreview=node.geometryOmitted && !preview_.uncertain;
             appendSelectableBodies(result_, std::move(node));
+            // Splitting a mixed definition must not label an intact sibling
+            // solid as missing just because some other body became sheets.
+            if (splitPreview) for (int i=index+1;i<result_.nodes.size();++i) {
+                auto& child=result_.nodes[i];
+                // displayedGeometry demotes a solid that lost any face to a
+                // compound. Only surviving solids can safely clear that flag.
+                if (!display.IsSame(localShape) && child.shape.ShapeType()!=TopAbs_SOLID) continue;
+                child.geometryOmitted=false;
+                for (TopExp_Explorer it(child.shape,TopAbs_FACE);it.More();it.Next()) {
+                    if (preview_.affected.Contains(PreviewGeometry::key(it.Current()))) {
+                        child.geometryOmitted=true;
+                        break;
+                    }
+                }
+            }
         }
         result_.nodes[index].bounds = readBounds(box);
         return box;
@@ -565,6 +844,7 @@ private:
                 retry.Deflection = .01;
                 retry.Angle = .24;
             }
+            indicator_.gate("重试曲面", 128ull << 20);
             BRepMesh_IncrementalMesh mesh(face, retry, indicator_.Start());
             indicator_.check();
             if (mesh.IsDone() && triangulated(face)) return true;
@@ -577,24 +857,46 @@ private:
         TopExp_Explorer faces(shape, TopAbs_FACE);
         int faceCount = 0;
         for (; faces.More(); faces.Next()) {
-            ++faceCount;
+            if ((++faceCount & 1023) == 0) indicator_.check();
             if (!BRep_Tool::IsGeometric(TopoDS::Face(faces.Current())))
                 throw Failure{ImportError::UnsupportedGeometry, "存在仅有网格的面，请导出带原始曲面的 STEP。"};
         }
         // The serial loader exclusively owns this definition. Let OCCT
         // parallelize within its algorithms, never across document transfers.
-        const bool parallel = faceCount >= 64;
-        if (!BRepCheck_Analyzer(shape, false, parallel).IsValid()) {
+        auto* policy = indicator_.policy;
+        if (policy) policy->beginDefinition();
+        if (faceCount >= 64) indicator_.gate("检查拓扑", stepBatchEstimate(StepOperation::Check, faceCount));
+        auto& stats = result_.stepTimings;
+        QElapsedTimer check;
+        check.start();
+        bool valid = false;
+        const auto workers = runStepBatch(policy, faceCount, StepOperation::Check, [&](bool parallel) {
+            const BRepCheck_Analyzer checkShape(shape, false, parallel);
+            valid = checkShape.IsValid();
+            if (!valid) {
+                for (auto type : {TopAbs_FACE, TopAbs_SOLID}) {
+                    for (TopExp_Explorer it(shape,type); it.More(); it.Next()) {
+                        indicator_.check();
+                        if (!checkShape.IsValid(it.Current()))
+                            preview_.excluded.Add(PreviewGeometry::key(it.Current()));
+                    }
+                }
+            }
+        });
+        stats.checkWorkers = std::max(stats.checkWorkers, workers);
+        stats.topologyNs += check.nsecsElapsed();
+        indicator_.check();
+        if (!valid) {
             result_.complete = false;
             const QString warning = QStringLiteral("存在拓扑异常，请核对受影响的面和实体。");
             if (!result_.warnings.contains(warning))
                 result_.warnings.append(warning);
         }
+        indicator_.check();
         faces.ReInit();
         if (!faces.More())
             return shape;
         IMeshTools_Parameters params;
-        params.InParallel = parallel;
         // On dense assemblies the relative rule over-tessellates thousands
         // of small radii. Use a linear display tolerance in internal mm and
         // an angular limit. All precision calculations use the native shapes.
@@ -603,19 +905,72 @@ private:
         params.Angle = large_ ? .40 : .35;
         QElapsedTimer timer;
         timer.start();
-        BRepMesh_IncrementalMesh mesh(shape, params, indicator_.Start());
-        indicator_.check();
-        if (!mesh.IsDone()) {
+        bool success = true;
+        auto process = [&](const TopoDS_Shape& batch, int count) {
+            indicator_.gate("生成网格", policy ? policy->meshEstimate(count) : 0);
+            const auto before = policy ? systemMemory().footprint : 0;
+            ++stats.batches;
+            stats.largestBatch = std::max(stats.largestBatch, count);
+            if (progress_ && sinceUpdate_.elapsed() >= 200) {
+                progress_(QStringLiteral("正在生成显示网格… 第 %1 批").arg(stats.batches));
+                sinceUpdate_.restart();
+            }
+            const int limit = runStepBatch(policy, count, StepOperation::Mesh, [&](bool parallel) {
+                params.InParallel = parallel;
+                BRepMesh_IncrementalMesh mesh(batch, params, indicator_.Start());
+                success &= mesh.IsDone();
+            });
+            indicator_.check();
+            stats.meshWorkers = std::max(stats.meshWorkers, limit);
+            if (limit == 4) ++stats.quadBatches;
+            else if (limit == 2) ++stats.dualBatches;
+            else ++stats.serialBatches;
+            if (policy && (!stats.minRoom || policy->room() < stats.minRoom)) stats.minRoom = policy->room();
+            if (policy && count >= 64) {
+                quint64 triangles = 0;
+                for (TopExp_Explorer it(batch, TopAbs_FACE); it.More(); it.Next()) {
+                    TopLoc_Location loc;
+                    const auto& tri = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), loc);
+                    if (tri) triangles += tri->NbTriangles();
+                }
+                const auto after = systemMemory().footprint;
+                policy->observeBatch(count, triangles, after > before ? after - before : 0);
+            }
+        };
+        if (shape.ShapeType() == TopAbs_COMPOUND && faceCount > 850) {
+            const auto groups = meshGroups(shape, [&] { indicator_.check(); });
+            meshBatches(groups, faceCount, [&] {
+                return policy ? policy->batchTarget() : 850;
+            }, process);
+        } else process(shape, faceCount);
+        if (!success) {
             result_.complete = false;
             result_.warnings.append("零件网格生成未正常完成，已逐面检查显示结果。");
         }
         TopTools_MapOfShape omitted;
         for (; faces.More(); faces.Next()) {
             const auto& face = TopoDS::Face(faces.Current());
+            indicator_.check();
             if (triangulated(face) || omitted.Contains(face)) continue;
-            if (retryFace(face)) ++recovered_;
+            if (retryFace(face)) { ++recovered_; ++stats.recovered; }
             else omitted.Add(face);
         }
+        for (faces.ReInit(); faces.More(); faces.Next()) {
+            const auto& face = TopoDS::Face(faces.Current());
+            if (!triangulated(face)) omitted.Add(face);
+        }
+        if (result_.recovery) {
+            indicator_.gate("核验预览面", 16ull << 20);
+            for (TopExp_Explorer it(shape,TopAbs_FACE,TopAbs_SOLID);it.More();it.Next()) {
+                indicator_.check();
+                const auto& f=TopoDS::Face(it.Current());
+                if (omitted.Contains(f)) continue;
+                bool sheet=preview_.sheets.Contains(PreviewGeometry::key(f));
+                if ((sheet || preview_.uncertain) && !validSheet(f)) omitted.Add(f);
+                else if (sheet) ++result_.recovery->retained;
+            }
+        }
+        stats.omitted += omitted.Extent();
         result_.stepTimings.meshNs += timer.nsecsElapsed();
         if (omitted.IsEmpty()) return shape;
         result_.complete = false;
@@ -624,6 +979,7 @@ private:
     }
 
     Document& result_;
+    PreviewGeometry& preview_;
     BreakIndicator& indicator_;
     bool large_;
     const std::function<void(QString)>& progress_;
@@ -638,9 +994,9 @@ private:
 
 ImportResult importStep(const QString& path, quint64 generation,
                         const std::function<bool()>& cancelled,
-                        const std::function<void(QString)>& progress) {
+                        const std::function<void(QString)>& progress, ImportPolicy* policy) {
     try {
-        Handle(BreakIndicator) indicator = new BreakIndicator(cancelled);
+        Handle(BreakIndicator) indicator = new BreakIndicator(cancelled, policy);
         const auto stage = [&](const QString& text) {
             if (progress)
                 progress(text);
@@ -650,81 +1006,225 @@ ImportResult importStep(const QString& path, quint64 generation,
         stage("正在读取 STEP…");
         QElapsedTimer timer;
         timer.start();
-        auto stream = openStream(path);
-        STEPCAFControl_Reader reader;
-        reader.SetNameMode(true);
-        reader.SetColorMode(true);
-        reader.SetSHUOMode(true);
-        // Avoid extra XDE passes for metadata the viewer never consumes.
-        reader.SetLayerMode(false);
-        reader.SetPropsMode(false);
-        reader.SetMetaMode(false);
-        reader.SetProductMetaMode(false);
-        reader.SetGDTMode(false);
-        reader.SetMatMode(false);
-        reader.SetViewMode(false);
-        // Do not pass the original file name or a base directory to OCCT.
-        const auto status = reader.ReadStream("model.step", stream);
-        indicator->check();
-        if (status != IFSelect_RetDone)
-            throw Failure{ImportError::InvalidInput, "STEP 解析失败，请检查文件是否完整。"};
-
         auto result = std::make_shared<Document>();
-        result->generation = generation;
-        result->fileName = QFileInfo(path).fileName();
-        auto& step = reader.ChangeReader();
-        const auto session = step.WS();
-        checkRecords(session->ModelCheckList(false), *result, *indicator);
-        // STEPCAF may follow file links during Transfer. Reject references on
-        // the parsed model, including AP203/214 links, before any transfer.
-        STEPConstruct_ExternRefs refs(session);
-        refs.LoadExternRefs();
-        if (refs.NbExternRefs() > 0)
-            throw Failure{ImportError::MissingReference, "不读取外部引用，请将装配合并为单个 STEP。"};
-        const int roots = reader.NbRootsForTransfer();
-        if (roots == 0)
-            throw Failure{ImportError::EmptyModel, "STEP 中未找到几何根节点。"};
-        readUnits(step, *result, *indicator);
-        const bool large = step.StepModel()->NbEntities() >= 200000;
-
+        result->guardedDisplay = policy != nullptr;
         auto& times = result->stepTimings;
-        times.readNs = timer.nsecsElapsed();
-        stage("正在转换到毫米…");
-        timer.start();
-        result->xde = std::make_shared<XdeStorage>();
-        const auto& xde = result->xde->document;
-        XCAFDoc_DocumentTool::Set(xde->Main());
-        XCAFDoc_DocumentTool::SetLengthUnit(xde, 1., UnitsMethods_LengthUnit_Millimeter);
-        step.SetSystemLengthUnit(1.);
-        if (large) indicator->reportTransfer(progress);
-        const bool transferred = reader.Transfer(xde, indicator->Start());
-        indicator->reportTransfer({});
-        indicator->check();
-        if (!transferred || step.NbShapes() == 0)
-            throw Failure{ImportError::ConversionFailed, "STEP 转换失败，请检查原始几何。"};
-        double unit = 0;
-        if (!XCAFDoc_DocumentTool::GetLengthUnit(xde, unit, UnitsMethods_LengthUnit_Millimeter)
-            || unit != 1. || step.SystemLengthUnit() != 1.)
-            throw Failure{ImportError::UnitUnknown, "无法确认转换后的模型单位。"};
-        const auto checks = session->TransferReader()->LastCheckList().Status();
-        if (checks == Interface_CheckFail || step.NbShapes() < roots) {
-            result->complete = false;
-            result->warnings.append("部分 STEP 几何未能完整转换，请核对缺失的零件或曲面。");
-        } else if (checks == Interface_CheckWarning) {
-            result->warnings.append("STEP 转换存在警告，请核对原始几何。");
-        }
+        QElapsedTimer phase;
+        qint64 cpu = processCpuNs();
+        auto releasePolicy = qScopeGuard([&]{ if (policy) policy->setTransferring(false); });
+        bool large = false;
+        PreviewGeometry preview;
+        StepTopologyPlan plan;
+        StepIssues issues;
+        int originalRoots=0;
+        QString originalUnit;
+        QByteArray sourceDigest;
+        QFileInfo initial(path);
+        const auto stamp=initial.lastModified();
+        const auto bytes=initial.size();
+        auto unchanged=[&] {
+            QFileInfo now(path);
+            if (bytes!=now.size() || stamp!=now.lastModified()) throw UnsafeTopology{};
+        };
+        for (int pass=0;pass<2;++pass) {
+            auto stream = openStream(path);
+            if (pass) {
+                stage("正在核对 STEP 错误边界…");
+                phase.start();
+#ifdef Q_OS_MACOS
+                // Return free allocator pages after the failed session is
+                // destroyed, before allocating the recovery input.
+                if (policy) malloc_zone_pressure_relief(nullptr,0);
+#endif
+                unchanged();
+                if (bytes<=0 || bytes>(320ll<<20)) throw UnsafeTopology{};
+                indicator->gate("检查边界",quint64(bytes)*2+(192ull<<20));
+                const auto start=stream.tellg();
+                if (start<0 || start>=bytes) throw UnsafeTopology{};
+                std::string raw(size_t(bytes-start),' ');
+                if (!stream.read(raw.data(),raw.size())) throw UnsafeTopology{};
+                sourceDigest=QCryptographicHash::hash(QByteArrayView(raw),QCryptographicHash::Sha256);
+                // Diagnostic rollback switches can only make the reader stricter.
+                const auto mode=qgetenv("EASYVIEWER_STEP_RECOVERY");
+                if (mode=="off") throw UnsafeTopology{};
+                plan=isolateTopology(std::move(raw),issues,[&]{indicator->check();},mode!="solid");
+                times.isolateNs = phase.nsecsElapsed();
+                unchanged();
+                indicator->gate("重读局部模型",(128ull<<20)+quint64(bytes)*7);
+                const auto firstPass = times;
+                *result=Document{};
+                times = firstPass;
+                result->guardedDisplay=policy!=nullptr;
+                result->complete=false;
+                auto& t=result->recovery.emplace();
+                for (auto [id,issue]:issues) {
+                    if (issue==StepIssue::MissingCurve) ++t.missingCurves;
+                    else ++t.wrongReferences;
+                }
+                t.badFaces=plan.badFaces;
+                t.solids=plan.solids;
+                t.openShells=plan.openShells;
+                t.candidates=plan.candidates;
+                t.submitted=int(plan.sheets.size());
+                stage("正在重读 STEP 部分预览…");
+            }
+            STEPCAFControl_Reader reader;
+            reader.SetNameMode(true);
+            reader.SetColorMode(true);
+            reader.SetSHUOMode(true);
+            // Avoid extra XDE passes for metadata the viewer never consumes.
+            reader.SetLayerMode(false);
+            reader.SetPropsMode(false);
+            reader.SetMetaMode(false);
+            reader.SetProductMetaMode(false);
+            reader.SetGDTMode(false);
+            reader.SetMatMode(false);
+            reader.SetViewMode(false);
+            // Do not pass the original file name or a base directory to OCCT.
+            auto read = [&] {
+                if (!pass) return reader.ReadStream("model.step",stream);
+                PreviewBuffer buffer(plan.stream);
+                std::istream filtered(&buffer);
+                return reader.ReadStream("model.step",filtered);
+            };
+            phase.start();
+            const auto status=read();
+            (pass ? times.reparseNs : times.parseNs) = phase.nsecsElapsed();
+            if (pass) std::string{}.swap(plan.stream);
+#ifdef Q_OS_MACOS
+            if (policy) malloc_zone_pressure_relief(nullptr,0);
+#endif
+            indicator->check();
+            if (status != IFSelect_RetDone)
+                throw Failure{ImportError::InvalidInput, "STEP 解析失败，请检查文件是否完整。"};
 
+            result->generation = generation;
+            result->fileName = QFileInfo(path).fileName();
+            phase.start();
+            auto& step = reader.ChangeReader();
+            const auto session = step.WS();
+            auto detected=checkRecords(session->ModelCheckList(false), *result, *indicator, step.StepModel());
+            // STEPCAF may follow file links during Transfer. Reject references on
+            // the parsed model, including AP203/214 links, before any transfer.
+            STEPConstruct_ExternRefs refs(session);
+            refs.LoadExternRefs();
+            if (refs.NbExternRefs() > 0)
+                throw Failure{ImportError::MissingReference, "不读取外部引用，请将装配合并为单个 STEP。"};
+            const int roots = reader.NbRootsForTransfer();
+            if (roots == 0)
+                throw Failure{ImportError::EmptyModel, "STEP 中未找到几何根节点。"};
+            const auto features = readUnits(step, *result, *indicator, detected.empty());
+            times.validationNs += phase.nsecsElapsed();
+            if (!detected.empty()) {
+                issues=std::move(detected);
+                originalRoots=roots;
+                originalUnit=result->sourceUnit;
+                continue; // Release the original session before indexing.
+            }
+            if (pass && (roots!=originalRoots || result->sourceUnit!=originalUnit)) throw UnsafeTopology{};
+            times.entities = step.StepModel()->NbEntities();
+            large = times.entities >= 200000;
+            // Skip only passes with no matching typed entity. Keep the STEP
+            // kernel's precision, wire repair, pcurve and same-parameter rules.
+            times.shuo = features.shuo;
+            times.styles = features.styles;
+            times.aspects = features.aspects;
+            reader.SetSHUOMode(features.shuo);
+            reader.SetColorMode(features.styles);
+            if (!features.aspects) step.StepModel()->InternalParameters.ReadShapeAspect = false;
+
+            times.readNs = timer.nsecsElapsed();
+            times.readCpuNs = processCpuNs() - cpu;
+            stage("正在转换到毫米…");
+            indicator->gate("转换 STEP", (128ull << 20) + quint64(step.StepModel()->NbEntities()) * 256);
+            timer.start();
+            cpu = processCpuNs();
+            result->xde = std::make_shared<XdeStorage>();
+            const auto& xde = result->xde->document;
+            XCAFDoc_DocumentTool::Set(xde->Main());
+            XCAFDoc_DocumentTool::SetLengthUnit(xde, 1., UnitsMethods_LengthUnit_Millimeter);
+            step.SetSystemLengthUnit(1.);
+            if (large) indicator->reportTransfer(progress);
+            if (policy) policy->setTransferring(true);
+            phase.start();
+            const bool transferred = reader.Transfer(xde, indicator->Start());
+            times.convertNs = phase.nsecsElapsed();
+            indicator->reportTransfer({});
+            indicator->check();
+            if (!transferred || step.NbShapes() == 0)
+                throw Failure{ImportError::ConversionFailed, "STEP 转换失败，请检查原始几何。"};
+            double unit = 0;
+            if (!XCAFDoc_DocumentTool::GetLengthUnit(xde, unit, UnitsMethods_LengthUnit_Millimeter)
+                || unit != 1. || step.SystemLengthUnit() != 1.)
+                throw Failure{ImportError::UnitUnknown, "无法确认转换后的模型单位。"};
+            const auto checks = session->TransferReader()->LastCheckList().Status();
+            if (checks == Interface_CheckFail || step.NbShapes() < roots) {
+                result->complete = false;
+                result->warnings.append("部分 STEP 几何未能完整转换，请核对缺失的零件或曲面。");
+            } else if (checks == Interface_CheckWarning) {
+                result->warnings.append("STEP 转换存在警告，请核对原始几何。");
+            }
+
+            if (!result->complete) {
+                phase.start();
+                preview.bind(step.StepModel(),session->TransferReader()->TransientProcess(),plan,*indicator);
+                times.bindNs = phase.nsecsElapsed();
+            }
+            if (policy) times.beforeRelease = systemMemory().footprint;
+            phase.start();
+            break;
+        }
+#ifdef Q_OS_MACOS
+        // Release the transfer graph's allocator pages before preparing
+        // display geometry, when they no longer overlap the live XDE graph.
+        if (policy) malloc_zone_pressure_relief(nullptr, 0);
+#endif
+        times.releaseNs = phase.nsecsElapsed();
+        if (policy) {
+            policy->setTransferring(false);
+            releasePolicy.dismiss();
+            times.limitedTransfer = policy->limitedTransfer();
+            times.afterRelease = systemMemory().footprint;
+        }
         times.transferNs = timer.nsecsElapsed();
+        times.transferCpuNs = processCpuNs() - cpu;
         stage("正在准备显示…");
+        indicator->gate("提取装配", 128ull << 20);
         timer.start();
-        Walker(*result, *indicator, large, progress).run();
+        cpu = processCpuNs();
+        Walker(*result, preview, *indicator, large, progress).run();
+        if (result->recovery) {
+            phase.start();
+            indicator->gate("核对源文件", 8ull << 20);
+            unchanged();
+            auto input=openStream(path);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            QByteArray chunk(1024*1024,Qt::Uninitialized);
+            while (input) {
+                indicator->check();
+                input.read(chunk.data(),chunk.size());
+                hash.addData(QByteArrayView(chunk.constData(),input.gcount()));
+            }
+            if (!input.eof() || hash.result()!=sourceDigest) throw UnsafeTopology{};
+            unchanged();
+            times.verifyNs = phase.nsecsElapsed();
+        }
         times.extractNs = timer.nsecsElapsed() - times.meshNs;
+        times.prepareCpuNs = processCpuNs() - cpu;
         indicator->check();
+        if (policy) {
+            times.preflightNs = policy->preflightNs;
+            times.pausedMs = policy->waitedMs;
+        }
         return {std::move(result), {}};
+    } catch (const UnsafeTopology&) {
+        return {{}, "STEP 边界校验失败。无法安全隔离错误引用或源文件已变化，请检查实体并重新导出。", false, ImportError::UnsafeBoundary};
     } catch (const Failure& e) {
         return {{}, e.message, e.code == ImportError::Cancelled, e.code};
     } catch (const std::bad_alloc&) {
         return {{}, "内存不足，请尝试较小的模型。", false, ImportError::ResourceLimit};
+    } catch (const Standard_OutOfMemory&) {
+        return {{}, "STEP 几何内存分配失败。", false, ImportError::ResourceLimit};
     } catch (const Standard_Failure&) {
         return {{}, "STEP 内核无法解析此模型，请检查源文件。", false, ImportError::ConversionFailed};
     } catch (const std::exception&) {

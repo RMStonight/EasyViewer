@@ -28,6 +28,7 @@ public:
     quint64 open(const QString& path, Loader reader = {}); // Returns 0 after shutdown.
     void cancel();
     void shutdown();
+    ImportError lastError() const { return lastError_; }
     bool busy() const { return busy_; }
 
 Q_SIGNALS:
@@ -47,6 +48,7 @@ private:
     void start(Request request);
     void finish(quint64 id, ImportResult result);
 
+    ImportError lastError_ = ImportError::None;
     Loader loader_;
     QThreadPool worker_;
     std::atomic<quint64> generation_{0};

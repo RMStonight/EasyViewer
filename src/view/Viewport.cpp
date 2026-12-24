@@ -1,6 +1,11 @@
 #include "view/Viewport.h"
 #include "view/MeasurementVisibility.h"
 #include "view/PinLayer.h"
+#include "view/GizmoLayer.h"
+#include <QToolTip>
+#include <QKeyEvent>
+#include <QAction>
+#include <QScopeGuard>
 #include "cad/Pinned.h"
 #include "cad/StepImport.h"
 #include "platform/NativeView.h"
@@ -164,6 +169,8 @@ struct Viewport::Scene {
     Handle(MeasurementVisibility) visibility;
     Handle(Graphic3d_ClipPlane) plane;
     PinLayer pinLayer;
+    GizmoLayer gizmo;
+    bool staticAxis = true, layerFailed = false;
     QVector<Pinned> pins;
     InputAnchors inputAnchors;
     QVector<GuideMarker> guides;
@@ -307,7 +314,7 @@ struct Viewport::Scene {
         if (measuring && !visibility) {
             visibility = new MeasurementVisibility(context->MainSelector(), view, objects.size());
             for (int i = 0; i < objects.size(); ++i)
-                visibility->restrictTo(objects.at(i).get(), doc.nodes.at(i));
+                visibility->restrictTo(objects.at(i).get(), doc, doc.nodes.at(i));
         }
         // Use the same conservative broad phase for feature activation and
         // occlusion. Add each occurrence to the surface index only on demand.
@@ -372,12 +379,13 @@ struct Viewport::Scene {
                 if (selected) markers.selected.append(selected->anchor);
             }
         }
-        pinLayer.update(context, pins, inputAnchors, markers);
+        pinLayer.update(context, pins, inputAnchors, markers, staticAxis);
     }
 
     ~Scene() {
         try {
             if (!context.IsNull()) {
+                gizmo.clear(context);
                 pinLayer.clear(context);
                 context->RemoveAll(false);
             }
@@ -407,6 +415,23 @@ Viewport::Viewport(QWidget* parent) : QWidget(parent, viewFlags) {
     setAttribute(Qt::WA_NoSystemBackground);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMouseTracking(true);
+    setAccessibleDescription(tr("可拖动右上坐标轴旋转，点击端点切换方向。也可使用视图菜单中的标准视图。"));
+    hint_.setSingleShot(true);
+    connect(&hint_, &QTimer::timeout, this, [this] {
+        if (!inside_ || drag_ != Drag::None || !ready()) return;
+        QString text = tr("拖动旋转视图");
+        if (int target=layout_.clickTarget(highlighted_); target>=0) {
+            const auto dir = axes[target];
+            for (auto action : window()->findChildren<QAction*>()) {
+                if (action->objectName().startsWith("orientation") && action->data().isValid()
+                    && action->data().toInt()==int(dir)) {
+                    text = action->toolTip() + tr(" · 点击切换 · 拖动旋转");
+                    break;
+                }
+            }
+        }
+        QToolTip::showText(QCursor::pos(), text, this);
+    });
     setFocusPolicy(Qt::StrongFocus);
     redraw_.setSingleShot(true);
     redraw_.setTimerType(Qt::PreciseTimer);
@@ -415,6 +440,8 @@ Viewport::Viewport(QWidget* parent) : QWidget(parent, viewFlags) {
 
 Viewport::~Viewport() { shutdown(); }
 void Viewport::unbind() {
+    finishGesture();
+    layout_ = {};
     redraw_.stop();
     hoverTimer_.stop();
     settleTimer_.stop();
@@ -444,7 +471,11 @@ void Viewport::showEvent(QShowEvent* event) {
     schedule(true);
 }
 void Viewport::paintEvent(QPaintEvent*) { schedule(); }
-void Viewport::resizeEvent(QResizeEvent*) { schedule(true); }
+void Viewport::resizeEvent(QResizeEvent*) {
+    finishGesture();
+    layout_ = {};
+    schedule(true);
+}
 bool Viewport::eventFilter(QObject* object, QEvent* event) {
     if (object == windowHandle()) {
         // Cocoa can expose the drawable after MustBeResized(). Treating an
@@ -492,8 +523,12 @@ void Viewport::render() {
         }
         lastFrame_.start();
         scene_->detail(navigating_, edges_);
+        const auto next = updateGizmo(false);
         scene_->updateOverlay(pickType_);
         scene_->view->Redraw();
+        layout_ = next;
+        if (inside_ && drag_==Drag::None)
+            setAxisHover(layout_.contains(hoverPosition_),layout_.hit(hoverPosition_));
         emit frameDrawn();
         if (fresh) emit initialized();
     } catch (const Standard_Failure& failure) {
@@ -508,7 +543,12 @@ void Viewport::render() {
 
 bool Viewport::setDocument(DocumentPtr doc) {
     if (!doc || stopped_) return false;
+    finishGesture();
+    layout_ = {};
     if (!ready()) { document_ = std::move(doc); return true; }
+    // One native drawable must keep a single GL context for its lifetime.
+    // Staging another context on the same NSView can invalidate the active
+    // swap surface when the previous driver is destroyed.
     QElapsedTimer submit;
     submit.start();
     const auto& ctx = scene_->context;
@@ -527,11 +567,35 @@ bool Viewport::setDocument(DocumentPtr doc) {
             ctx->Display(obj, AIS_Shaded, large ? -1 : mode(type), false);
             indices.insert(obj.get(), i);
         }
+        if (indices.isEmpty()) throw std::runtime_error("no displayable entries");
+        if (doc->guardedDisplay && document_!=doc) {
+            const auto map=pixelMap();
+            if (!map.valid()) throw std::runtime_error("invalid surface");
+            const auto& view=scene_->view;
+            Handle(Graphic3d_Camera) saved=new Graphic3d_Camera(view->Camera());
+            const auto restore=qScopeGuard([&] {
+                view->Camera()->Copy(saved);
+                if (scene_->plane) view->AddClipPlane(scene_->plane);
+                for (const auto& obj:scene_->objects)
+                    if (obj && ctx->IsDisplayed(obj)) ctx->SetViewAffinity(obj,view,true);
+            });
+            if (scene_->plane) view->RemoveClipPlane(scene_->plane);
+            // Keep selection, hidden objects, pins and the previous document
+            // alive until the candidate has rendered offscreen successfully.
+            for (const auto& obj:scene_->objects)
+                if (obj && ctx->IsDisplayed(obj)) ctx->SetViewAffinity(obj,view,false);
+            applyCamera(frame(Orientation::Iso));
+            view->FitAll(.08,false);
+            view->ZFitAll();
+            Image_PixMap trial;
+            if (!view->ToPixMap(trial,map.pixelWidth,map.pixelHeight))
+                throw std::runtime_error("preview render failed");
+        }
     } catch (...) {
         for (const auto& obj : next) if (obj) ctx->Remove(obj, false);
+        schedule();
         return false;
     }
-    if (indices.isEmpty()) return false;
     endNavigation();
     hoverTimer_.stop();
     scene_->pinLayer.clear(ctx);
@@ -566,21 +630,32 @@ bool Viewport::setDocument(DocumentPtr doc) {
     return true;
 }
 
+bool Viewport::visibleModel() const {
+    return ready() && std::any_of(scene_->objects.cbegin(), scene_->objects.cend(),
+        [this](const auto& obj){return obj && scene_->context->IsDisplayed(obj);});
+}
+
 void Viewport::setOrientation(Orientation orientation) {
     if (!ready()) return;
-    const auto [eye, up] = frame(orientation);
+    finishGesture();
+    if (!visibleModel()) return fit();
+    applyCamera(frame(orientation));
+    fit();
+}
+
+void Viewport::applyCamera(const CameraFrame& pose) {
+    const auto [eye, up] = pose;
     const auto& cam = scene_->view->Camera();
     cam->SetDirection(gp_Dir(-eye[0], -eye[1], -eye[2]));
     cam->SetUp(gp_Dir(up[0], up[1], up[2]));
-    fit();
 }
 void Viewport::fit() {
     if (!ready()) return;
+    finishGesture();
     endNavigation();
     // A preset view can turn a visible snap into a hidden one without a mouse move.
     if (measuring_) clearHover();
-    if (std::none_of(scene_->objects.cbegin(),
-          scene_->objects.cend(), [this](const auto& obj){return obj && scene_->context->IsDisplayed(obj);})) {
+    if (!visibleModel()) {
         emit failed(tr("全部零件已隐藏，请先显示零件。"));
         return;
     }
@@ -644,7 +719,7 @@ void Viewport::setPins(const QVector<Pinned>& pins) {
 
 bool Viewport::clipped() const { return ready() && !scene_->plane.IsNull(); }
 void Viewport::setClip(int axis, double position, bool flip) {
-    if (!ready()) return;
+    if (!ready() || (axis >= 0 && document_ && !document_->complete)) return;
     hoverTimer_.stop();
     auto& plane = scene_->plane;
     if (axis < 0) {
@@ -676,15 +751,22 @@ void Viewport::showInputs(const Entity& first, const Entity& second, const QVect
     scene_->inputs.clear();
     scene_->inputAnchors = {};
     scene_->guides.clear();
+    const auto eligible = [&](const Entity& e) {
+        if (!document_ || e.generation != document_->generation || e.shape.IsNull()
+            || !isDisplayed(e.node)) return false;
+        if (!document_->recovery) return true;
+        const auto& node = document_->nodes.at(e.node);
+        return document_->stepAccess(node) != StepAccess::Preview &&
+               (!node.measurementGeometry || node.measurementGeometry->Contains(e.shape));
+    };
     for (const auto& guide : guides) {
-        if (!document_ || guide.generation!=document_->generation || !isDisplayed(guide.node)) continue;
+        if (!eligible(guide)) continue;
         const int slot = first.guideId==guide.guideId ? 0 : second.guideId==guide.guideId ? 1 : -1;
         if (const auto g = guideFrame(guide))
             scene_->guides.append({*g,guide.snap,guide.guideId,slot});
     }
     auto show = [&](Entity item, int index) {
-        if (!document_ || item.generation != document_->generation || item.shape.IsNull()
-            || !isDisplayed(item.node)) return;
+        if (!eligible(item)) return;
         if (isGuide(item.snap)) return;
         if (item.snap != SnapKind::Original) {
             const auto point = snappedPoint(item);
@@ -835,6 +917,7 @@ void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparen
 
 void Viewport::focusNodes(const QSet<int>& nodes) {
     if (!ready() || !document_) return;
+    finishGesture();
     endNavigation();
     Bnd_Box box;
     for (int i : nodes) {
@@ -880,6 +963,13 @@ QImage Viewport::currentFrame() const {
     if (!m.valid()) return {};
     // Offscreen output always honors the user's full-detail display settings.
     scene_->detail(false, edges_);
+    const auto restore = qScopeGuard([this] {
+        try {
+            updateGizmo(false);
+            scene_->detail(navigating_,edges_);
+        } catch (...) { /* Retry on the next screen redraw. */ }
+    });
+    updateGizmo(true);
     scene_->updateOverlay(pickType_);
     Image_PixMap pixels;
     if (!scene_->view->ToPixMap(pixels, m.pixelWidth, m.pixelHeight)) return {};
@@ -898,7 +988,7 @@ QImage Viewport::currentFrame() const {
     return image;
 }
 QImage Viewport::captureFrame() {
-    if (!ready() || !isVisible() || size().isEmpty()) return {};
+    if (!ready() || !isVisible() || size().isEmpty() || gestureActive()) return {};
     try {
         hoverTimer_.stop();
         scene_->context->ClearDetected(false);
@@ -939,7 +1029,97 @@ void Viewport::detect(QPointF p) {
         emit hoverChanged();
     }
 }
-void Viewport::leaveEvent(QEvent*) { clearHover(); }
+GizmoLayout Viewport::updateGizmo(bool capture) const {
+    const auto map = pixelMap();
+    if (gizmo_ && !scene_->layerFailed && map.valid()) {
+        auto next = gizmoLayout(camera(),size());
+        if (next.valid) {
+            try {
+                scene_->gizmo.update(scene_->context,next,map,devicePixelRatioF(),
+                    inside_ && drag_==Drag::None ? next.hit(hoverPosition_) : highlighted_,inside_,capture);
+                if (scene_->staticAxis) scene_->view->TriedronErase();
+                scene_->staticAxis = false;
+                return next;
+            } catch (const Standard_Failure&) {
+                scene_->layerFailed = true;
+            }
+        }
+    }
+    scene_->gizmo.clear(scene_->context);
+    if (!scene_->staticAxis) {
+        scene_->view->TriedronDisplay(Aspect_TOTP_RIGHT_LOWER, rgb(.15,.19,.25), .14, V3d_ZBUFFER);
+        scene_->staticAxis = true;
+    }
+    return {};
+}
+
+void Viewport::enableGizmo(bool enabled) {
+    finishGesture();
+    gizmo_ = enabled;
+    layout_ = {};
+    schedule();
+}
+
+bool Viewport::gestureActive() const {
+    return drag_ == Drag::AxisPress || drag_ == Drag::AxisRotate;
+}
+
+void Viewport::setAxisHover(bool inside, int index) {
+    if (inside_ == inside && highlighted_ == index) return;
+    hint_.stop();
+    if (inside_) QToolTip::hideText();
+    inside_ = inside;
+    highlighted_ = index;
+    if (inside) {
+        clearHover();
+        setCursor(index < 0 ? Qt::OpenHandCursor : Qt::PointingHandCursor);
+        hint_.start(400);
+    } else unsetCursor();
+    schedule();
+}
+
+void Viewport::finishGesture() {
+    if (gestureActive()) {
+        drag_ = Drag::None;
+        pressed_ = -1;
+        endNavigation();
+        unsetCursor();
+        schedule();
+    }
+    setAxisHover(false,-1);
+}
+
+bool Viewport::cancelGizmoGesture() {
+    if (!gestureActive()) return false;
+    if (ready()) {
+        applyCamera(originalCamera_);
+        autoFit_ = previousFit_;
+    }
+    finishGesture();
+    return true;
+}
+
+void Viewport::axisMove(QPointF pos) {
+    if (drag_ == Drag::AxisPress) {
+        auto delta = pos-start_;
+        if (QPointF::dotProduct(delta,delta)<16.) return;
+        drag_ = Drag::AxisRotate;
+        beginNavigation();
+        autoFit_ = false;
+        highlighted_ = -1;
+        setCursor(Qt::ClosedHandCursor);
+    }
+    if (pos != last_) {
+        applyCamera(orbitCamera(camera(),pos-last_));
+        last_ = pos;
+        schedule();
+    }
+}
+
+void Viewport::leaveEvent(QEvent*) {
+    if (!gestureActive()) setAxisHover(false,-1);
+    clearHover();
+}
 void Viewport::clearHover() {
     hoverTimer_.stop();
     if (!ready() || !scene_->context->HasDetected()) return;
@@ -962,11 +1142,37 @@ void Viewport::endNavigation() {
     if (std::exchange(navigating_, false)) schedule();
 }
 void Viewport::mousePressEvent(QMouseEvent* e) {
-    if (!ready()) return;
+    if (!ready() || gestureActive()) return;
+    // A rapid second press may arrive before the queued camera redraw.
+    // Resolve it against a displayed frame, never the old front endpoint.
+    if (layout_.contains(e->position()) && layout_!=gizmoLayout(camera(),size())) {
+        render();
+        if (!ready() || !layout_.valid) return;
+    }
+    if (drag_ != Drag::None && (e->buttons() & ~e->button())) return;
+    setAxisHover(false,-1);
     hoverTimer_.stop();
     endNavigation();
     start_ = last_ = e->position();
     drag_ = Drag::None;
+    blockMenu_ = layout_.contains(start_);
+    if (blockMenu_ && e->button()==Qt::LeftButton && !e->modifiers().testFlag(Qt::AltModifier)) {
+        clearHover();
+        if (pinching_ || e->modifiers()!=Qt::NoModifier || !visibleModel()) {
+            drag_ = Drag::Cancelled;
+            if (!visibleModel()) emit failed(tr("全部零件已隐藏，请先显示零件。"));
+            return;
+        }
+        setFocus(Qt::MouseFocusReason);
+        originalCamera_ = camera();
+        previousFit_ = autoFit_;
+        pressedLayout_ = layout_;
+        pressed_ = layout_.hit(start_);
+        drag_ = Drag::AxisPress;
+        setAxisHover(true,pressed_);
+        hint_.stop();
+        return;
+    }
     const bool right = e->button() == Qt::RightButton;
     if (right) {
         drag_ = Drag::RightPress;
@@ -985,6 +1191,19 @@ void Viewport::mousePressEvent(QMouseEvent* e) {
 void Viewport::mouseMoveEvent(QMouseEvent* e) {
     if (!ready()) return;
     auto pos = e->position();
+    if (gestureActive()) {
+        if (!e->buttons().testFlag(Qt::LeftButton)) finishGesture();
+        else axisMove(pos);
+        return;
+    }
+    if (drag_ == Drag::None) {
+        if (layout_.contains(pos)) {
+            hoverPosition_=pos;
+            setAxisHover(true,layout_.hit(pos));
+            return;
+        }
+        setAxisHover(false,-1);
+    }
     if (drag_ == Drag::RightPress) {
         if ((pos - start_).manhattanLength() < QApplication::startDragDistance()) return;
         // Keep the entire drag displacement and never open a menu on return.
@@ -1006,11 +1225,32 @@ void Viewport::mouseMoveEvent(QMouseEvent* e) {
     } else if ((pos - start_).manhattanLength() >= QApplication::startDragDistance()) drag_ = Drag::Cancelled;
     last_ = pos;
 }
+void Viewport::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (layout_.contains(e->position()) && e->button()==Qt::LeftButton) {
+        mousePressEvent(e);
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(e);
+}
 void Viewport::mouseReleaseEvent(QMouseEvent* e) {
+    if (gestureActive()) {
+        if (e->button() != Qt::LeftButton) return;
+        axisMove(e->position());
+        const int axis = pressedLayout_.clickTarget(pressed_);
+        const bool click = drag_ == Drag::AxisPress && axis >= 0 && layout_==pressedLayout_
+            && layout_.hit(e->position()) == pressed_;
+        finishGesture();
+        if (click) {
+            setOrientation(axes[axis]);
+            hoverPosition_=e->position();
+            setAxisHover(true,gizmoLayout(camera(),size()).hit(hoverPosition_));
+        }
+        return;
+    }
     auto drag = std::exchange(drag_, Drag::None);
     unsetCursor();
     endNavigation();
-    if (ready() && drag == Drag::RightPress && e->button() == Qt::RightButton &&
+    if (ready() && !blockMenu_ && drag == Drag::RightPress && e->button() == Qt::RightButton &&
         (e->position() - start_).manhattanLength() < QApplication::startDragDistance() &&
         !measuring_ && !clipped() && scene_->context->NbSelected() > 0) {
         emit selectionMenuRequested(e->globalPosition().toPoint());
@@ -1018,6 +1258,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* e) {
     }
     if (!ready() || clipped() || drag != Drag::Click || e->button() != Qt::LeftButton ||
         (e->position() - start_).manhattanLength() >= QApplication::startDragDistance()) return;
+    if (layout_.contains(e->position())) return;
     detect(e->position());
     if (measuring_) {
         emit measurementPicked();
@@ -1055,7 +1296,7 @@ void Viewport::zoomAt(QPointF position, double factor) {
     schedule();
 }
 void Viewport::wheelEvent(QWheelEvent* e) {
-    if (!ready() || pinching_) return;
+    if (!ready() || pinching_ || gestureActive()) return;
     // Qt Cocoa supplies pixel deltas even for a mechanical wheel. Use the
     // gesture phase on this event, since devices can share a pointing ID.
     const auto pixels = e->pixelDelta();
@@ -1089,6 +1330,12 @@ void Viewport::wheelEvent(QWheelEvent* e) {
 }
 bool Viewport::event(QEvent* e) {
     try {
+        if (gestureActive() && (e->type()==QEvent::ShortcutOverride || e->type()==QEvent::KeyPress)
+            && static_cast<QKeyEvent*>(e)->key()==Qt::Key_Escape) {
+            e->accept();
+            if (e->type()==QEvent::KeyPress) cancelGizmoGesture();
+            return true;
+        }
         if (e->type() == QEvent::Timer) {
             auto* timer = static_cast<QTimerEvent*>(e);
             if (timer->timerId() == settleTimer_.timerId()) {
@@ -1097,12 +1344,13 @@ bool Viewport::event(QEvent* e) {
             }
             if (timer->timerId() == hoverTimer_.timerId()) {
                 hoverTimer_.stop();
-                if (ready() && !navigating_ && !pinching_ && drag_ == Drag::None) detect(last_);
+                if (ready() && !inside_ && !navigating_ && !pinching_ && drag_ == Drag::None) detect(last_);
                 return true;
             }
         }
-        if (e->type() == QEvent::WindowDeactivate || e->type() == QEvent::Hide
+        if (e->type() == QEvent::FocusOut || e->type() == QEvent::WindowDeactivate || e->type() == QEvent::Hide
             || e->type() == QEvent::UngrabMouse) {
+            finishGesture();
             hoverTimer_.stop();
             pinching_ = false;
             drag_ = Drag::None;
@@ -1110,8 +1358,13 @@ bool Viewport::event(QEvent* e) {
             endNavigation();
         }
         if (e->type() == QEvent::WinIdChange || e->type() == QEvent::DevicePixelRatioChange ||
-            e->type() == QEvent::ScreenChangeInternal) schedule(true);
+            e->type() == QEvent::ScreenChangeInternal) {
+            finishGesture();
+            layout_ = {};
+            schedule(true);
+        }
         if (e->type() == QEvent::NativeGesture && ready()) {
+            if (gestureActive()) return true;
             auto* g = static_cast<QNativeGestureEvent*>(e);
             if (g->gestureType() == Qt::BeginNativeGesture) pinching_ = true;
             if (g->gestureType() == Qt::EndNativeGesture) {
@@ -1126,6 +1379,7 @@ bool Viewport::event(QEvent* e) {
         }
         return QWidget::event(e);
     } catch (const Standard_Failure&) {
+        finishGesture();
         drag_ = Drag::None;
         endNavigation();
         emit failed(tr("视图操作失败，请尝试适应窗口。"));

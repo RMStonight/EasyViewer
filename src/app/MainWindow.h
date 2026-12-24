@@ -11,11 +11,13 @@ class AssemblyPanel;
 class ClipPanel;
 class MeasurePanel;
 class ModelWindows;
+class StepCache;
 class Viewport;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
 public:
-    explicit MainWindow(OpenQueue::Loader loader = {}, MemoryReader memory = systemMemory);
+    explicit MainWindow(OpenQueue::Loader loader = {}, MemoryReader memory = systemMemory,
+                        std::shared_ptr<StepCache> cache = {});
     ~MainWindow() override;
     Viewport* viewport() const { return viewport_; }
     void openFiles(const QStringList& paths);
@@ -26,6 +28,7 @@ public:
 signals:
     void opened();
     void openFailed(QString reason);
+    void openDiagnostic(rcv::ImportError code);
 protected:
     void closeEvent(QCloseEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
@@ -50,6 +53,9 @@ private:
     Viewport* viewport_;
     QLabel *info_, *selection_;
     QAction *glb_, *screenshot_, *reload_, *changeXtUnit_;
+    QAction* stepStats_;
+    qint64 submitNs_ = 0, firstFrameNs_ = 0;
+    void showStepStats();
     QProgressBar* progress_;
     QPushButton *cancel_, *warnings_, *failures_, *xtUnitButton_;
     void changeXtUnit();

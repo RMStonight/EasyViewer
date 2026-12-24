@@ -6,6 +6,8 @@
 class CocoaBenchPool {
 public:
     CocoaBenchPool();
+    static int thermalState();
+    static bool occluded();
     ~CocoaBenchPool();
     CocoaBenchPool(const CocoaBenchPool&) = delete;
     CocoaBenchPool& operator=(const CocoaBenchPool&) = delete;

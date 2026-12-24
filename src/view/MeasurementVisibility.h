@@ -55,9 +55,17 @@ class MeasurementVisibility final : public SelectMgr_Filter {
 
 public:
     using Allowed = std::shared_ptr<const TopTools_MapOfShape>;
-    void restrictTo(const AIS_Shape* obj, const Occurrence& node) {
+    void restrictTo(const AIS_Shape* obj, const Document& doc, const Occurrence& node) {
+        if (!obj) return;
+        if (doc.recovery && doc.stepAccess(node) == StepAccess::Preview) {
+            // Retain these objects in the ray depth index. They occlude real
+            // targets even when no feature on their surface is selectable.
+            static const auto none = std::make_shared<const TopTools_MapOfShape>();
+            allowed_.insert(obj,none);
+            return;
+        }
         if (node.measurementGeometry) allowed_.insert(obj, node.measurementGeometry);
-        if (node.analyticSupports) supports_.insert(obj, node.analyticSupports);
+        if (!doc.recovery && node.analyticSupports) supports_.insert(obj, node.analyticSupports);
     }
     MeasurementVisibility(const Handle(SelectMgr_ViewerSelector)& features,
                           const Handle(V3d_View)& view, qsizetype size)

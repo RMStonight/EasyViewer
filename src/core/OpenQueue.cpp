@@ -10,6 +10,11 @@ namespace rcv {
 OpenQueue::OpenQueue(Loader loader, QObject* parent)
     : QObject(parent), loader_(std::move(loader)) {
     worker_.setMaxThreadCount(1);
+#ifdef Q_OS_MACOS
+    // These are explicit, foreground user requests. Keep CAD transfer off
+    // the UI thread while allowing the scheduler to use a performance core.
+    worker_.setServiceLevel(QThread::QualityOfService::High);
+#endif
 }
 
 OpenQueue::~OpenQueue() {
@@ -70,6 +75,7 @@ void OpenQueue::start(Request request) {
                 result = (request.reader ? request.reader : loader_)(request.path, id, cancelled, report);
         } catch (...) {
             // Keep parser exceptions, including possible source paths, off the UI.
+            result.code = ImportError::ConversionFailed;
             result.error = tr("读取时发生异常，请检查文件后重试。");
         }
         if (cancelled())
@@ -96,6 +102,9 @@ void OpenQueue::finish(quint64 id, ImportResult result) {
     Q_EMIT busyChanged(false);
     if (!guard || closed_ || busy_) return;
     if (id == generation_ && !result.cancelled && result.code != ImportError::Cancelled) {
+        lastError_ = result.code;
+        if (lastError_==ImportError::None && (!result.document || !result.error.isEmpty()))
+            lastError_=ImportError::ConversionFailed;
         if (result.document && result.error.isEmpty() && result.code == ImportError::None)
             Q_EMIT ready(std::move(result.document));
         else

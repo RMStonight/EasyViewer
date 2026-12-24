@@ -29,6 +29,22 @@ int main() try {
     require(checkDisplayBudget(free, 4000000, 70000, 600).isEmpty(), "normal display");
     require(!checkDisplayBudget(loaded, 4000000, 70000, 600).isEmpty(), "expanded assembly");
     require(!checkDisplayBudget(free, 5, std::numeric_limits<qint64>::max(), 1).isEmpty(), "huge expansion");
+    constexpr auto maxBytes = std::numeric_limits<quint64>::max();
+    require(stepBatchEstimate(StepOperation::Mesh, 128, maxBytes) == maxBytes, "saturated estimate");
+    require(stepBatchEstimate(StepOperation::Check, -1) == maxBytes, "invalid batch");
+    require(stepBatchEstimate(StepOperation::Check, 128) == 65*MiB, "topology budget");
+    const auto base = stepBatchEstimate(StepOperation::Mesh, 256);
+    require(base == 96*MiB, "mesh budget");
+    require(stepThreadBudget(256, maxBytes, 100*MiB, 8, 4) == 1, "no wraparound");
+    require(stepThreadBudget(256, base, base + 256*MiB - 1, 8, 4) == 1, "serial headroom");
+    require(stepThreadBudget(256, base, base + 256*MiB, 8, 4) == 2, "two threads fit");
+    require(stepThreadBudget(256, base, base + 512*MiB - 1, 8, 4) == 2, "four too large");
+    require(stepThreadBudget(256, base, base + 512*MiB, 8, 4) == 4, "four threads fit");
+    require(stepThreadBudget(256, base, free.available, 8, 2) == 2, "configured ceiling");
+    require(stepThreadBudget(256, base, free.available, 4, 4) == 2, "reserve CPU for UI");
+    require(stepThreadBudget(256, base, free.available, -1, 4) == 1, "unknown CPU count");
+    require(stepThreadBudget(63, base, free.available, 8, 4) == 1, "small operation");
+    require(stepThreadBudget(64, base, free.available, 8, 4) == 2, "medium operation");
     const auto actual = systemMemory();
     require(actual.physical && actual.available <= actual.physical && actual.footprint,
             "system memory sampling failed");

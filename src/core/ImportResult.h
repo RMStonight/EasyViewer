@@ -19,7 +19,9 @@ enum class ImportError {
     UnsupportedGeometry,
     ResourceLimit,
     Cancelled,
-    ConversionFailed
+    ConversionFailed,
+    DisplayFailed,
+    UnsafeBoundary
 };
 
 struct ImportResult {

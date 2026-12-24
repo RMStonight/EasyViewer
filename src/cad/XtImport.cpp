@@ -228,10 +228,13 @@ private:
 ImportResult importXt(const QString& path, quint64 generation, double factor,
                       const std::function<bool()>& cancelled,
                       const std::function<void(QString)>& progress) try {
+    QElapsedTimer timer;
+    timer.start();
     const auto info = QFileInfo(path);
     if (info.suffix().compare("x_t", Qt::CaseInsensitive) != 0)
         throw Failure{ImportError::UnsupportedFormat, "请选择 Parasolid 文本 X_T 文件。"};
-    if (factor != 1. && factor != 1000. && factor != 25.4)
+    const auto unit = xtSourceUnit(factor);
+    if (unit.isEmpty())
         throw Failure{ImportError::UnitUnknown, "请确认 X_T 源单位。"};
     if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
     QFile file(path);
@@ -248,9 +251,10 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
     doc->generation = generation;
     doc->fileName = info.fileName();
     doc->sourceFormat = "X_T";
-    doc->sourceUnit = factor == 1000. ? "m" : factor == 1. ? "mm" : "inch";
+    doc->sourceUnit = unit;
     Assembly(data, factor, *doc, cancelled, progress).read(data);
     if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
+    doc->stepTimings.readNs = timer.nsecsElapsed();
     return {std::move(doc), {}};
 } catch (const Failure& f) {
     return {{}, f.message, f.code == ImportError::Cancelled, f.code};

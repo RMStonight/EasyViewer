@@ -39,4 +39,25 @@ Handle(Aspect_Window) wrapView(WId id) {
 }
 
 QSize backingSize(WId id) { return pixels(nativeView(id)); }
+
+// Keep a user-requested conversion classified as such if its window is
+// covered. Allow both display and system idle sleep. The active request
+// releases the token on completion, failure, cancellation or window close.
+class ImportActivity {
+public:
+    ImportActivity() : token_([[NSProcessInfo.processInfo
+        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+        reason:@"Open STEP document"] retain]) {}
+    ImportActivity(const ImportActivity&) = delete;
+    ~ImportActivity() {
+        [NSProcessInfo.processInfo endActivity:token_];
+        [token_ release];
+    }
+private:
+    id<NSObject> token_;
+};
+
+std::shared_ptr<ImportActivity> beginStepActivity() {
+    return std::make_shared<ImportActivity>();
+}
 }

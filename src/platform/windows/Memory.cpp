@@ -5,6 +5,7 @@
 #include <psapi.h>
 
 namespace rcv {
+Pressure systemPressure() { return Pressure::Unknown; }
 MemorySample systemMemory() {
     MEMORYSTATUSEX machine{};
     machine.dwLength = sizeof(machine);

@@ -1,25 +1,32 @@
 #pragma once
 
-#include "cad/StepImport.h"
+#include "cad/XtImport.h"
 #include <QByteArray>
+#include <utility>
 
 namespace rcv {
+class StepCache;
 // X_T uses the metre convention. Call importXt to override it. STL needs an explicit unit.
 ImportResult importModel(const QString& path, quint64 generation,
                          const std::function<bool()>& cancelled = {},
                          const std::function<void(QString)>& progress = {});
 
-// One per serial open queue. Keep at most one immutable large STEP snapshot
-// while a window still owns it. Never hold a closed model in the cache.
+// One per serial open queue. The process-local snapshot never holds a closed
+// model in memory. Disk persistence requires a separate, explicit store.
 class SessionImporter {
 public:
-    explicit SessionImporter(qint64 minimumBytes = 16 * 1024 * 1024) : minimumBytes_(minimumBytes) {}
+    explicit SessionImporter(qint64 minimumBytes = 16 * 1024 * 1024, std::shared_ptr<StepCache> disk = {})
+        : minimumBytes_(minimumBytes), disk_(std::move(disk)) {}
     ImportResult operator()(const QString& path, quint64 generation,
                             const std::function<bool()>& cancelled = {},
                             const std::function<void(QString)>& progress = {});
+    ImportResult read(const QString&, quint64, const std::function<bool()>&,
+                      const std::function<void(QString)>&, ImportPolicy*, double xtMmPerUnit = XtDefaultMmPerUnit);
 private:
     qint64 minimumBytes_;
-    QByteArray digest_;
+    std::shared_ptr<StepCache> disk_;
+    QByteArray key_;
+    quint64 cacheSession_ = 0;
     std::weak_ptr<const Document> cached_;
 };
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "core/Camera.h"
+#include "core/NavigationGizmo.h"
 #include "cad/Measure.h"
 #include "core/ImportResult.h"
 #include <QBasicTimer>
@@ -26,6 +26,11 @@ public:
     bool ready() const;
     static int liveContexts();
     static int liveDrivers();
+    void enableGizmo(bool enabled);
+    bool cancelGizmoGesture();
+    bool gestureActive() const;
+    const GizmoLayout& navigationLayout() const { return layout_; }
+    int navigationHover() const { return highlighted_; }
     void setOrientation(Orientation orientation);
     void fit();
     void zoom(double factor);
@@ -72,6 +77,7 @@ protected:
     void showEvent(QShowEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void leaveEvent(QEvent*) override;
@@ -86,8 +92,20 @@ private:
     QBasicTimer hoverTimer_, settleTimer_;
     QElapsedTimer lastFrame_;
     WId bound_ = 0;
-    enum class Drag { None, Click, RightPress, Rotate, Pan, Cancelled };
+    enum class Drag { None, Click, RightPress, Rotate, Pan, Cancelled, AxisPress, AxisRotate };
     Drag drag_ = Drag::None;
+    GizmoLayout layout_, pressedLayout_;
+    QPointF hoverPosition_;
+    CameraFrame originalCamera_;
+    bool gizmo_ = true, inside_ = false, previousFit_ = false, blockMenu_ = false;
+    int highlighted_ = -1, pressed_ = -1;
+    QTimer hint_;
+    void setAxisHover(bool inside, int index);
+    void axisMove(QPointF position);
+    void finishGesture();
+    bool visibleModel() const;
+    void applyCamera(const CameraFrame&);
+    GizmoLayout updateGizmo(bool capture) const;
     QPointF start_, last_;
     TopAbs_ShapeEnum pickType_ = TopAbs_SHAPE;
     bool edges_ = true, scrollZoom_ = false, pinching_ = false;

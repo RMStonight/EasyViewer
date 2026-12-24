@@ -1,5 +1,6 @@
 #include "cad/Measure.h"
 #include "cad/Construction.h"
+#include "cad/BodySelection.h"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -340,6 +341,42 @@ void ranges() {
     reject(measure(mesh.doc, Diameter, instance));
 }
 
+void splitPermissions() {
+    Sample s;
+    s.doc.sourceFormat = "STEP";
+    s.doc.complete = false;
+    s.doc.partialMeasurement = true;
+    s.doc.recovery.emplace();
+    BRep_Builder builder;
+    TopoDS_Compound mixed;
+    builder.MakeCompound(mixed);
+    const auto cube = BRepPrimAPI_MakeBox(3., 3., 3.).Shape();
+    const auto copy = cube.Moved(translate(10., 0., 0.));
+    builder.Add(mixed, cube);
+    builder.Add(mixed, copy);
+    const Entity edge{s.doc.generation, 1, TopExp_Explorer(cube, TopAbs_EDGE).Current()};
+    const Entity other{s.doc.generation, 2, TopExp_Explorer(copy, TopAbs_EDGE).Current()};
+    auto permitted = std::make_shared<TopTools_MapOfShape>();
+    permitted->Add(edge.shape);
+    Occurrence part;
+    part.shape = mixed;
+    part.geometryOmitted = true;
+    part.measurementGeometry = permitted;
+    appendSelectableBodies(s.doc, part);
+    const auto& nodes = s.doc.nodes;
+    require(nodes.size() == 3 && !nodes[0].measurementGeometry &&
+            nodes[1].measurementGeometry && nodes[1].measurementGeometry->Contains(edge.shape) &&
+            nodes[2].measurementGeometry && nodes[2].measurementGeometry->IsEmpty(),
+            "body split did not isolate permissions by world placement");
+    checkNear(s.get(EdgeLength, edge).value, 3., "permitted edge after body split");
+    reject(measure(s.doc, EdgeLength, other));
+    reject(measure(s.doc, Minimum, {s.doc.generation, 1, cube}, {s.doc.generation, 2, copy}));
+    s.doc.nodes[1].geometryOmitted = false;
+    reject(measureBounds(s.doc, {1})); // A permitted edge cannot authorize the entire solid.
+    s.doc.nodes[2].measurementGeometry.reset();
+    reject(measure(s.doc, EdgeLength, other)); // Missing provenance on a damaged recovery leaf.
+}
+
 void partialDocument() {
     Sample s;
     const auto root = s.add({});
@@ -548,6 +585,7 @@ int main() {
         guides();
         originalSupports();
         ranges();
+        splitPermissions();
         partialDocument();
         circles();
         displayPrecision();

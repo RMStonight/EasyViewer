@@ -46,12 +46,15 @@ void validateOwner(const Document& doc, const Entity& e, MeasureMode mode) {
     const bool bounds = mode == MeasureMode::Bounds;
     if (bounds && e.shape.IsNull())
         return;
-    const auto& owner = doc.nodes[e.node].shape;
+    const auto& node = doc.nodes[e.node];
+    const auto& owner = node.shape;
     if (owner.IsNull() || e.shape.IsNull())
         throw Invalid{"请选择有效几何。"};
-    const auto& allowed = doc.nodes[e.node].measurementGeometry;
-    const auto& supports = doc.nodes[e.node].analyticSupports;
-    if (supports && supports->Contains(e.shape)) {
+    if (doc.sourceFormat == "STEP" && doc.stepAccess(node) == StepAccess::Preview)
+        throw Invalid{"此处仅供预览，不能用于精确测量或辅助构造。"};
+    const auto& allowed = node.measurementGeometry;
+    const auto& supports = node.analyticSupports;
+    if (!doc.recovery && supports && supports->Contains(e.shape)) {
         if (e.snap != SnapKind::Original || !matchesSupport(e.shape, faceUse(mode)))
             throw Invalid{"此面的裁剪边界仅供预览，只可量测原始平面或圆柱直径。"};
     } else if (!bounds && allowed && !allowed->Contains(e.shape))
@@ -261,8 +264,9 @@ void worldBounds(Measurement& m, const Document& doc, const QSet<int>& indices, 
         const auto& node = doc.nodes[i];
         if (!selected[i])
             continue;
-        if (node.geometryOmitted && !displayOnly)
-            throw Invalid{"所选范围包含未导入的几何，无法计算包围盒。请改选完整零件。"};
+        if (!displayOnly && (node.geometryOmitted ||
+                (doc.sourceFormat == "STEP" && doc.stepAccess(node) != StepAccess::Full)))
+            throw Invalid{"所选范围包含缺失或未经核验的几何，无法计算精确包围盒。请改选完整零件。"};
         if (node.shape.IsNull())
             continue;
         if (!doc.complete && !displayOnly)

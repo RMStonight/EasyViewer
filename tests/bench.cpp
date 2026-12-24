@@ -10,12 +10,18 @@
 #include <sys/sysctl.h>
 #endif
 #include "app/MainWindow.h"
+#include "app/MeasurePanel.h"
 #include "cad/Demo.h"
 #include "cad/GlbExport.h"
 #include "cad/StepImport.h"
+#include "cad/StepCache.h"
+#include "cad/Measure.h"
 #include "view/Viewport.h"
 
 #include <QApplication>
+#include <QAction>
+#include <QComboBox>
+#include <QDockWidget>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -31,14 +37,18 @@
 #include <BRep_Tool.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <OSD_Chronometer.hxx>
 #include <Standard_Version.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace rcv;
@@ -49,6 +59,21 @@ void report(const QJsonObject& record) {
 
 void require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
+}
+
+void reportPeak(const char* stage) {
+#ifndef Q_OS_WIN
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+        report({{"event", stage}, {"footprintBytes", qint64(info.phys_footprint)},
+                {"footprintPeakBytes", qint64(info.ledger_phys_footprint_peak)},
+                {"rssPeakBytes", qint64(info.resident_size_peak)},
+                {"availableBytes", qint64(systemMemory().available)}, {"pressure", int(systemPressure())}});
+    }
+#else
+    (void)stage;
+#endif
 }
 
 double ms(qint64 ns) { return double(ns) / 1e6; }
@@ -233,8 +258,10 @@ void checkLocalScene(Viewport* v) {
                 const auto c = mesh->Node(ic).Transformed(loc.Transformation()).XYZ();
                 const auto weight = std::abs((b-a).Crossed(c-a).Dot(axis));
                 if (weight > area) {
+                    const gp_Pnt candidate((a+b+c) / 3.);
+                    if (v->navigationLayout().contains(v->project(candidate))) continue;
                     area = weight;
-                    target.SetXYZ((a+b+c) / 3.);
+                    target = candidate;
                 }
             }
         }
@@ -252,7 +279,146 @@ void checkLocalScene(Viewport* v) {
             {"trianglesByRelativeSize", costs}});
     require(hit.valid() && hit.generation == doc->generation && v->isDisplayed(hit.node),
             "projected surface pick failed");
+    reportPeak("afterPick");
     v->clearSelection();
+}
+
+// Exercise production B-Rep measurements without recording geometry, source
+// strings, dimensions or identifiers of a private assembly.
+void checkLocalMeasurements(const Document& doc, bool verify) {
+    int full = 0, local = 0, blocked = 0;
+    int localEdges = 0, rejectedEdges = 0;
+    bool length = false, denied = false, bounds = false, diameter = false;
+    for (int i = 0; i < doc.nodes.size(); ++i) {
+        const auto& node = doc.nodes.at(i);
+        if (node.shape.IsNull()) continue;
+        const auto access = doc.stepAccess(node);
+        if (access == StepAccess::Full) ++full;
+        else if (access == StepAccess::Local) ++local;
+        else ++blocked;
+        if (!verify) continue;
+        if (access == StepAccess::Full && !bounds)
+            bounds = measureBounds(doc, {i}).ok();
+        if (access != StepAccess::Full)
+            require(!measureBounds(doc, {i}).ok(), "incomplete bounds accepted");
+        if (access == StepAccess::Preview) {
+            TopExp_Explorer it(node.shape, TopAbs_VERTEX);
+            if (it.More()) {
+                const Entity p{doc.generation, i, it.Current()};
+                require(!validateInput(doc, MeasureMode::VertexDistance, p, false).isEmpty(),
+                        "preview vertex accepted");
+                denied = true;
+            }
+            continue;
+        }
+        bool checkedLocal = access != StepAccess::Local, checkedDenial = checkedLocal;
+        for (TopExp_Explorer it(node.shape, TopAbs_EDGE);
+             it.More() && !(length && diameter && checkedLocal && checkedDenial); it.Next()) {
+            const Entity edge{doc.generation, i, it.Current()};
+            if (node.measurementGeometry && !node.measurementGeometry->Contains(edge.shape)) {
+                if (!checkedDenial) {
+                    require(!measure(doc, MeasureMode::EdgeLength, edge).ok(), "restricted edge accepted");
+                    checkedDenial = true;
+                    ++rejectedEdges;
+                }
+                continue;
+            }
+            if (!diameter && circleRadius(edge.shape))
+                diameter = measure(doc, MeasureMode::Diameter, edge).ok();
+            if ((length && checkedLocal) || !segmentMidpoint(edge.shape)) continue;
+            const auto result = measure(doc, MeasureMode::EdgeLength, edge);
+            if (!result.ok()) continue;
+            const auto& shape = TopoDS::Edge(edge.shape);
+            const Entity a{doc.generation, i, TopExp::FirstVertex(shape)};
+            const Entity b{doc.generation, i, TopExp::LastVertex(shape)};
+            const auto distance = measure(doc, MeasureMode::VertexDistance, a, b);
+            if (!distance.ok()) continue;
+            require(std::abs(distance.value - result.value) < 1e-5 && result.value > 0.,
+                    "straight edge and endpoints disagree");
+            if (!checkedLocal) ++localEdges;
+            checkedLocal = true;
+            length = true;
+        }
+    }
+    report({{"event","localPermissions"},{"full",full},{"local",local},{"blocked",blocked},
+            {"checked",verify},{"edgeAndEndpoints",length},{"diameter",diameter},
+            {"localStraightEdges",localEdges},{"restrictedEdgesRejected",rejectedEdges},
+            {"previewRejected",denied},{"selectedBounds",bounds}});
+    if (verify) require(doc.canMeasure() && length && (!blocked || denied) && (!full || bounds),
+                        "local precision verification failed");
+}
+
+// End-to-end pick after the timed scenarios. A projected midpoint is just
+// a candidate. The normal occlusion/permission filters decide what is hit.
+void checkLocalTool(MainWindow& window) {
+    auto* v = window.viewport();
+    const auto doc = v->document();
+    auto* panel = window.findChild<MeasurePanel*>();
+    auto* dock = window.findChild<QDockWidget*>("measureDock");
+    auto* modes = window.findChild<QComboBox*>("measureMode");
+    require(panel && dock && modes && dock->toggleViewAction()->isEnabled(), "measurement tool unavailable");
+    dock->toggleViewAction()->trigger();
+    require(QTest::qWaitFor([&]{ return panel->active(); }), "could not enter measurement");
+    modes->setCurrentIndex(modes->findData(int(MeasureMode::EdgeLength)));
+    require(panel->mode()==MeasureMode::EdgeLength && v->pickType()==TopAbs_EDGE, "wrong selection mode");
+    QTest::qWait(100);
+    struct Candidate { double span; gp_Pnt midpoint; };
+    QVector<Candidate> candidates;
+    for (const auto& node : doc->nodes) {
+        if (node.shape.IsNull() || doc->stepAccess(node) == StepAccess::Preview) continue;
+        Candidate best{};
+        for (TopExp_Explorer it(node.shape, TopAbs_EDGE); it.More(); it.Next()) {
+            const auto& edge = TopoDS::Edge(it.Current());
+            if (node.measurementGeometry && !node.measurementGeometry->Contains(edge)) continue;
+            const auto vertex = TopExp::FirstVertex(edge);
+            const auto other = TopExp::LastVertex(edge);
+            if (vertex.IsNull() || other.IsNull()) continue;
+            const double span = BRep_Tool::Pnt(vertex).SquareDistance(BRep_Tool::Pnt(other));
+            if (span > best.span)
+                if (const auto middle = segmentMidpoint(edge)) best = {span,*middle};
+        }
+        if (best.span > 0.) candidates.append(best);
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b){return a.span>b.span;});
+    int attempts = 0;
+    for (const auto& candidate : std::as_const(candidates)) {
+        const auto point = v->project(candidate.midpoint);
+        if (!v->rect().contains(point.toPoint()) || v->navigationLayout().contains(point)) continue;
+        ++attempts;
+        mouse(v, QEvent::MouseButtonPress, point, Qt::LeftButton);
+        mouse(v, QEvent::MouseButtonRelease, point, Qt::LeftButton);
+        if (panel->result().ok()) break;
+        if (attempts == 64) break;
+    }
+    const auto picked = panel->first();
+    require(picked.valid() && panel->result().ok() && panel->result().mode == MeasureMode::EdgeLength,
+            "no measurable edge picked through the native viewport");
+    const auto& shape = TopoDS::Edge(picked.shape);
+    const Entity a{doc->generation, picked.node, TopExp::FirstVertex(shape)};
+    const Entity b{doc->generation, picked.node, TopExp::LastVertex(shape)};
+    const auto reference = measure(*doc, MeasureMode::VertexDistance, a, b);
+    require(reference.ok() && std::abs(panel->result().value-reference.value)<1.e-5 &&
+            (doc->complete || panel->resultText().contains("局部测量")), "incorrect displayed edge result");
+    report({{"event","localTool"},{"picked",true},{"attempts",attempts},{"matchesEndpoints",true}});
+    dock->toggleViewAction()->trigger();
+}
+
+void reportTimings(const StepTimings& t) {
+    QJsonArray slow;
+    for (const auto& s : t.slowest)
+        slow.append(QJsonObject{{"ordinal",s.ordinal},{"faces",s.faces},{"totalMs",ms(s.totalNs)},
+                               {"meshMs",ms(s.meshNs)},{"checkMs",ms(s.checkNs)}});
+    report({{"event","stepStages"},{"preflightMs",ms(t.preflightNs)},
+            {"readCpuMs",ms(t.readCpuNs)},{"transferCpuMs",ms(t.transferCpuNs)},
+            {"prepareCpuMs",ms(t.prepareCpuNs)},{"parseMs",ms(t.parseNs)},{"reparseMs",ms(t.reparseNs)},
+            {"isolateMs",ms(t.isolateNs)},{"validationMs",ms(t.validationNs)},{"convertMs",ms(t.convertNs)},
+            {"bindMs",ms(t.bindNs)},{"releaseMs",ms(t.releaseNs)},{"topologyMs",ms(t.topologyNs)},
+            {"boundsMs",ms(t.boundsNs)},{"instanceColorMs",ms(t.styleNs)},{"permissionMs",ms(t.permissionNs)},
+            {"verifyMs",ms(t.verifyNs)},
+            {"checkWorkers",t.checkWorkers},{"meshWorkers",t.meshWorkers},{"serialBatches",t.serialBatches},
+            {"dualBatches",t.dualBatches},{"quadBatches",t.quadBatches},{"minBatchRoom",qint64(t.minRoom)},
+            {"limitedTransfer",t.limitedTransfer},{"shuo",t.shuo},{"styles",t.styles},{"aspects",t.aspects},{"entities",t.entities},
+            {"definitions",t.definitions},{"slowDefinitions",slow}});
 }
 
 QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = false) {
@@ -272,15 +438,59 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
     QTimer timeout;
     QObject::connect(&timeout, &QTimer::timeout, &loop, [&] { loop.exit(2); });
     timeout.start(privateModel ? 600000 : 60000);
+    QTimer sampler;
+    if (privateModel) {
+        reportPeak("beforeOpen");
+        QObject::connect(&sampler, &QTimer::timeout, &loop, [&] {
+            double user = 0, system = 0;
+            OSD_Chronometer::GetProcessCPU(user, system);
+            const auto memory = systemMemory();
+            QJsonObject sample{{"event","openSample"},{"ms",ms(timer.nsecsElapsed())},
+                               {"pressure",int(systemPressure())},{"footprint",qint64(memory.footprint)},
+                               {"room",qint64(memoryRoom(memory))},{"processCpuMs",(user+system)*1000.},
+                               {"foreground",QApplication::applicationState()==Qt::ApplicationActive}};
+#ifndef Q_OS_WIN
+            struct xsw_usage swap{};
+            size_t bytes = sizeof(swap);
+            if (!sysctlbyname("vm.swapusage", &swap, &bytes, nullptr, 0))
+                sample.insert("systemSwapUsed",qint64(swap.xsu_used));
+            sample.insert("thermalState",CocoaBenchPool::thermalState());
+            sample.insert("occluded",CocoaBenchPool::occluded());
+#endif
+            report(sample);
+        });
+        sampler.start(1000);
+        QObject::connect(&w, &MainWindow::openDiagnostic, &loop, [&](ImportError code) {
+            reportPeak("openFailed");
+            report({{"elapsedMs", ms(timer.nsecsElapsed())},
+                    {"code",int(code)}, {"resource",code==ImportError::ResourceLimit}, {"display",code==ImportError::DisplayFailed}});
+        });
+    }
     timer.start();
     w.replaceFile(path);
     require(loop.exec() == 0 && firstFrame > 0 && ais >= 0 && !w.loading(), "open or frame failed");
+    sampler.stop();
     const auto doc = v->document();
     require(doc && doc->fileName == QFileInfo(path).fileName(), "stale document");
     if (privateModel) {
         const auto& t = doc->stepTimings;
-        return {{"event", "localOpen"}, {"fileBytes", QFileInfo(path).size()},
-                {"complete", doc->complete}, {"canMeasure", doc->canMeasure()},
+        reportPeak("firstFrame");
+        if (doc->recovery) {
+            const auto& r=*doc->recovery;
+            require(!doc->complete && r.affectedInstances>0 && !measure(*doc,MeasureMode::Bounds).ok()
+                    && doc->canMeasure()==doc->partialMeasurement, "unsafe recovery");
+            report({{"event","recovery"},{"wrong",r.wrongReferences},{"missing",r.missingCurves},
+                    {"solids",r.solids},{"openShells",r.openShells},{"badFaces",r.badFaces},
+                    {"candidates",r.candidates},{"submitted",r.submitted},{"retained",r.retained},
+                    {"marked",r.affectedInstances}});
+        }
+        reportTimings(t);
+        return {{"beforeRelease", qint64(t.beforeRelease)}, {"afterRelease", qint64(t.afterRelease)},
+                {"diskHit", t.diskHit}, {"cacheBytes", t.cacheBytes}, {"fingerprintMs",ms(t.fingerprintNs)},
+                {"cacheReadMs",ms(t.cacheReadNs)},{"cacheWriteMs",ms(t.cacheWriteNs)},
+                {"batches", t.batches}, {"largestBatch", t.largestBatch}, {"waitMs", t.pausedMs},
+                {"omitted", t.omitted}, {"recovered", t.recovered}, {"event", "localOpen"}, {"fileBytes", QFileInfo(path).size()},
+                {"complete", doc->complete}, {"canMeasure", doc->canMeasure()}, {"reused",t.reused},
                 {"readMs", ms(t.readNs)}, {"transferMs", ms(t.transferNs)},
                 {"extractMs", ms(t.extractNs)}, {"meshMs", ms(t.meshNs)},
                 {"submitMs", ms(ais)}, {"installedMs", ms(installed)},
@@ -333,11 +543,30 @@ void hotOpens(MainWindow& w, const QString& path) {
     report({{"event", "warmMedian"}, {"file", QFileInfo(path).fileName()}, {"timesMs", medians}});
 }
 
-void rotate(Viewport* v, bool privateModel = false) {
+void rotate(Viewport* v, bool privateModel = false, bool gizmo = false) {
     // A fresh mouse move is delivered only after the preceding Redraw returned.
     // Sample completion-to-completion gaps, including event processing and swap.
     v->clearSelection();
+    // Flush focus changes and pending repaints from opening the last file.
+    QTest::qWait(100);
     QEventLoop frame;
+    struct InputWatch final : QObject {
+        int lostFocus = 0, deactivated = 0, ungrabbed = 0, hidden = 0;
+        int nativeMoves = 0, releases = 0;
+        bool eventFilter(QObject*, QEvent* event) override {
+            switch (event->type()) {
+            case QEvent::FocusOut: ++lostFocus; break;
+            case QEvent::WindowDeactivate: ++deactivated; break;
+            case QEvent::UngrabMouse: ++ungrabbed; break;
+            case QEvent::Hide: ++hidden; break;
+            case QEvent::MouseMove: nativeMoves += event->spontaneous(); break;
+            case QEvent::MouseButtonRelease: releases += event->spontaneous(); break;
+            default: break;
+            }
+            return false;
+        }
+    } input;
+    v->installEventFilter(&input);
     QElapsedTimer clock;
     qint64 drawn = -1;
     QObject::connect(v, &Viewport::frameDrawn, &frame, [&] {
@@ -352,8 +581,10 @@ void rotate(Viewport* v, bool privateModel = false) {
     const double radius = std::min(v->width(), v->height()) * .23;
     const auto initial = sceneStats(v);
     const auto initialRss = residentBytes();
-    QPointF point = center;
-    mouse(v, QEvent::MouseButtonPress, point, Qt::MiddleButton);
+    if (gizmo) require(v->navigationLayout().valid, "navigation not available");
+    const auto button = gizmo ? Qt::LeftButton : Qt::MiddleButton;
+    QPointF point = gizmo ? v->navigationLayout().center : center;
+    mouse(v, QEvent::MouseButtonPress, point, button);
     QVector<double> gaps;
     qint64 start = -1;
     int changed = 0;
@@ -362,8 +593,21 @@ void rotate(Viewport* v, bool privateModel = false) {
         const auto previous = drawn;
         const auto camera = v->camera();
         point = center + radius * QPointF(std::cos(.028 * i), std::sin(.028 * i));
-        mouse(v, QEvent::MouseMove, point, Qt::MiddleButton);
-        require(frame.exec() == 0 && drawn > previous, "rotation redraw timeout");
+        mouse(v, QEvent::MouseMove, point, button);
+        const bool applied=v->camera().eye != camera.eye;
+        const auto result = frame.exec();
+        if (result != 0 || drawn <= previous || (start>=0 && v->camera().eye==camera.eye)) {
+            report({{"event","rotationInterrupted"},{"gizmo",gizmo},{"move",i},
+                    {"elapsedMs",clock.elapsed()},{"lastFrameMs",ms(drawn)},
+                    {"gapMs",ms(drawn-previous)},{"applied",applied},{"stableScene",sceneStats(v)==initial},
+                    {"nativeMoves",input.nativeMoves},{"nativeReleases",input.releases},
+                    {"focusOut",input.lostFocus},{"deactivated",input.deactivated},
+                    {"ungrabbed",input.ungrabbed},{"hidden",input.hidden},
+                    {"active",v->isActiveWindow()},{"ready",v->ready()},{"result",result}});
+            require(false, result == 1 ? "viewport failed while rotating" :
+                           result == 2 ? "rotation redraw timeout" :
+                           drawn <= previous ? "rotation frame did not advance" : "rotation camera did not advance");
+        }
         if (start >= 0) {
             gaps.append(ms(drawn - previous));
             changed += v->camera().eye != camera.eye;
@@ -372,8 +616,10 @@ void rotate(Viewport* v, bool privateModel = false) {
         }
     }
     const auto released = clock.nsecsElapsed();
-    mouse(v, QEvent::MouseButtonRelease, point, Qt::MiddleButton);
+    mouse(v, QEvent::MouseButtonRelease, point, button);
     const double releaseMs = ms(clock.nsecsElapsed() - released);
+    if (privateModel) report({{"event","rotationCheck"},{"changed",changed},{"intervals",gaps.size()},
+                              {"stableScene",sceneStats(v)==initial}});
     require(changed == gaps.size() && !gaps.empty() && sceneStats(v) == initial,
             "camera stopped rotating or visible scene changed");
     QJsonArray samples;
@@ -381,7 +627,7 @@ void rotate(Viewport* v, bool privateModel = false) {
     std::sort(gaps.begin(), gaps.end());
     const auto p95 = gaps.at(qsizetype(std::ceil(.95 * gaps.size())) - 1);
     auto over = [&](double limit) { return gaps.end() - std::upper_bound(gaps.begin(), gaps.end(), limit); };
-    report({{"event", "rotation"}, {"file", privateModel ? QStringLiteral("local") : v->document()->fileName},
+    report({{"event", gizmo ? "gizmoRotation" : "rotation"}, {"file", privateModel ? QStringLiteral("local") : v->document()->fileName},
             {"frames", gaps.size()}, {"releaseMs", releaseMs}, {"medianMs", gaps.at(gaps.size()/2)},
             {"durationMs", ms(drawn - start)}, {"warmupMs", ms(start)}, {"p95Ms", p95},
             {"maxMs", gaps.last()}, {"over33_3ms", over(33.3)}, {"over100ms", over(100.)},
@@ -537,6 +783,16 @@ int main(int argc, char** argv) {
     try {
         auto args = app.arguments();
         const bool repeat = args.removeAll("--repeat") != 0;
+        const bool openOnly = args.removeAll("--open-only") != 0;
+        const bool verify = args.removeAll("--verify-local") != 0;
+        std::shared_ptr<StepCache> cache;
+        if (const auto pos = args.indexOf("--cache-dir"); pos >= 0) {
+            require(pos + 1 < args.size() && QDir::isAbsolutePath(args[pos+1]),
+                    "provide an isolated absolute cache path");
+            cache = std::make_shared<StepCache>(args[pos+1]);
+            args.remove(pos, 2);
+        }
+        require(!(repeat && openOnly), "choose either independent opens or repeat");
         if (args.size() == 3 && args[1] == "--model") {
             // Real models may be partial and do not have a known pick target.
             // No source paths, model names, geometry, labels or screenshots in the report.
@@ -546,11 +802,20 @@ int main(int argc, char** argv) {
             const auto suffix = QFileInfo(path).suffix().toLower();
             require(suffix == "stp" || suffix == "step", "provide one local STEP");
             report(machine());
-            MainWindow w;
+            MainWindow w({}, systemMemory, cache);
             expose(w);
             const auto initial = openModel(w, path, true);
             report(initial);
+            checkLocalMeasurements(*w.viewport()->document(),verify);
+            if (openOnly) {
+                checkLocalScene(w.viewport());
+                require(w.close(), "close failed");
+                return 0;
+            }
+            QElapsedTimer untilPick;
+            untilPick.start();
             checkLocalScene(w.viewport());
+            report({{"event", "firstSelection"}, {"afterOpenReturnMs", ms(untilPick.nsecsElapsed())}});
             settle();
             // Count actual idle redraws separately from camera input. A Cocoa
             // expose/resize cycle can otherwise hide behind the rotation rate.
@@ -561,22 +826,62 @@ int main(int argc, char** argv) {
                 QTest::qWait(1300);
                 report({{"event", "stationary"}, {"frames", frames.size()}, {"durationMs", watch.elapsed()}});
             }
-            rotate(w.viewport(), true);
+            for (int i = 0; i < 6; ++i) {
+                w.viewport()->setOrientation(Orientation::Iso);
+                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned==-1;},10000),
+                        "isometric frame failed");
+                const auto p = w.viewport()->navigationLayout().node[i];
+                mouse(w.viewport(), QEvent::MouseButtonPress, p, Qt::LeftButton);
+                mouse(w.viewport(), QEvent::MouseButtonRelease, p, Qt::LeftButton);
+                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned == i;},10000),
+                        "axis orientation failed");
+                const auto c = w.viewport()->navigationLayout().center;
+                mouse(w.viewport(), QEvent::MouseButtonPress, c, Qt::LeftButton);
+                mouse(w.viewport(), QEvent::MouseButtonRelease, c, Qt::LeftButton);
+                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned == (i^1);},10000),
+                        "axis reversal failed");
+            }
+            report({{"event", "sixViews"}, {"passed", true}, {"reversals",6}});
+            auto* view=w.viewport();
+            // Check isolation on a visible leaf without serializing
+            // model data, or creating a screenshot of private geometry.
+            const auto scene=sceneStats(view);
+            QSet<int> hide;
+            int first=-1;
+            for (int n=0;n<view->document()->nodes.size();++n) if (view->isDisplayed(n)) {
+                if (first<0) first=n;
+                else hide.insert(n);
+            }
+            require(first>=0,"no leaf to isolate");
+            view->applyDisplay(hide,{});
+            require(view->isDisplayed(first),"isolated leaf disappeared");
+            for (int n:hide) require(!view->isDisplayed(n),"isolation failed");
+            view->applyDisplay({},{});
+            require(sceneStats(view)==scene,"restoring visibility failed");
+            report({{"event","isolateRestore"},{"passed",true}});
+            w.viewport()->setOrientation(Orientation::Iso);
+            settle();
+            rotate(w.viewport(), true, true);
+            reportPeak("afterRotation");
             if (repeat) {
                 for (int i = 1; i <= 5; ++i) {
                     const auto generation = w.viewport()->document()->generation;
                     auto row = openModel(w, path, true);
                     require(row.value("scene") == initial.value("scene") &&
                             w.viewport()->document()->generation != generation, "reload changed assembly");
+                    for (auto key:{"complete","canMeasure"})
+                        require(row.value(key)==initial.value(key),"reload changed preview permission");
                     row["iteration"] = i;
                     report(row);
+                    if (verify) checkLocalMeasurements(*w.viewport()->document(),true);
                 }
                 checkLocalScene(w.viewport());
             }
+            if (verify) checkLocalTool(w);
             require(w.close(), "close failed");
             return 0;
         }
-        require(!repeat, "--repeat requires --model");
+        require(!repeat && !openOnly && !verify && !cache, "private model option requires --model");
         const bool onlyCycles = args.removeAll("--cycles-only") != 0;
         const bool controls = args.removeAll("--isolate") != 0;
         require(args.size() == 2 && !(controls && onlyCycles) && QApplication::platformName() == nativePlatform,
@@ -603,6 +908,9 @@ int main(int argc, char** argv) {
             hotOpens(w, dir.filePath("F01_mount.step"));
             hotOpens(w, dir.filePath("F09_array.step"));
             rotate(w.viewport());
+            w.viewport()->setOrientation(Orientation::Iso);
+            settle();
+            rotate(w.viewport(), false, true);
             require(w.close(), "close after rotation failed");
         }
         cycles(dir);

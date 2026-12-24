@@ -20,10 +20,15 @@ namespace {
 struct HoverEvents final : QObject {
     bool interrupted = false;
     bool eventFilter(QObject*, QEvent* event) override {
-        if (event->spontaneous() &&
-            (event->type()==QEvent::WindowDeactivate || event->type()==QEvent::Leave ||
-             event->type()==QEvent::MouseMove || event->type()==QEvent::UngrabMouse))
+        // Qt can forward a native deactivation as a non-spontaneous focus
+        // event. Match the cancellation events handled by Viewport::event.
+        if (event->type()==QEvent::FocusOut || event->type()==QEvent::Hide ||
+            event->type()==QEvent::WindowDeactivate || event->type()==QEvent::Leave ||
+            event->type()==QEvent::UngrabMouse ||
+            (event->type()==QEvent::MouseMove && event->spontaneous())) {
+            qInfo() << "Hover input interrupted by" << event->type();
             interrupted = true;
+        }
         return false;
     }
 };

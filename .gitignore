@@ -4,6 +4,11 @@
 /cmake-build-*/
 /out/
 /dist/
+# Local EasyViewer archives and handoff files copied out of build/
+/EasyViewer-*.zip
+/EasyViewer-*.zip.sha256
+/EasyViewer-*-changes.tsv
+/EasyViewer-*-to-*.patch
 /CMakeUserPresets.json
 CMakeCache.txt
 CMakeFiles/
@@ -68,6 +73,16 @@ __pycache__/
 .venv/
 .pytest_cache/
 node_modules/
+
+# Model cache contains unencrypted geometry, including partial writes.
+EasyViewerCache/
+*.evstep
+*.evxt
+*.evstep.??????
+*.evxt.??????
+.easyviewer-revision
+.easyviewer-catalog.lock
+.easyviewer-test-??????
 
 # Prevent accidental imports of models. Only the nine checked fixtures belong here.
 *.[xX]_[tTbB]

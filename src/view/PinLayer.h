@@ -5,6 +5,7 @@
 #include <Quantity_Color.hxx>
 #include <Standard_Handle.hxx>
 #include <array>
+#include <QRectF>
 #include <optional>
 
 class AIS_InteractiveContext;
@@ -45,7 +46,7 @@ struct SnapMarkers {
 class PinLayer {
 public:
     void update(const Handle(AIS_InteractiveContext)& ctx, const QVector<Pinned>& pins,
-                const InputAnchors& inputs, const SnapMarkers& markers);
+                const InputAnchors& inputs, const SnapMarkers& markers, bool staticAxis = true);
     void clear(const Handle(AIS_InteractiveContext)& ctx);
 
 private:
