@@ -50,7 +50,7 @@ private:
     quint64 warningCap_ = 0;
     std::atomic<bool> finishing_{false};
     std::atomic<bool> throttle_{false};
-    int recoveryBatches_ = 0;
+    int recoveryLimit_ = 0;
     std::jthread watch_;
 };
 }

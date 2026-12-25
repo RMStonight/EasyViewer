@@ -19,6 +19,8 @@
 #include "view/Viewport.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QAction>
 #include <QComboBox>
 #include <QDockWidget>
@@ -72,7 +74,18 @@ void reportPeak(const char* stage) {
                 {"availableBytes", qint64(systemMemory().available)}, {"pressure", int(systemPressure())}});
     }
 #else
-    (void)stage;
+    PROCESS_MEMORY_COUNTERS_EX stats{};
+    stats.cb = sizeof(stats);
+    QJsonObject row{{"event", stage}, {"availableBytes", qint64(systemMemory().available)},
+                    {"pressure", int(systemPressure())}};
+    if (GetProcessMemoryInfo(GetCurrentProcess(),
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&stats), stats.cb)) {
+        row["workingSetBytes"] = qint64(stats.WorkingSetSize);
+        row["privateCommitBytes"] = qint64(stats.PrivateUsage);
+        if (stats.PeakWorkingSetSize) row["peakWorkingSetBytes"] = qint64(stats.PeakWorkingSetSize);
+        if (stats.PeakPagefileUsage) row["peakCommitBytes"] = qint64(stats.PeakPagefileUsage);
+    }
+    report(row);
 #endif
 }
 
@@ -276,7 +289,8 @@ void checkLocalScene(Viewport* v) {
     const auto hit = v->selected();
     report({{"event", "localPick"}, {"selected", hit.valid()}, {"hovered", v->hovered().valid()},
             {"nodes", v->selectedNodes().size()}, {"pickMs", ms(timer.nsecsElapsed())},
-            {"trianglesByRelativeSize", costs}});
+            {"candidates",v->stats().firstCandidates},{"activationMs",ms(v->stats().activationNs)},
+            {"firstPickMs",ms(v->stats().firstPickNs)},{"trianglesByRelativeSize", costs}});
     require(hit.valid() && hit.generation == doc->generation && v->isDisplayed(hit.node),
             "projected surface pick failed");
     reportPeak("afterPick");
@@ -292,7 +306,12 @@ void checkLocalMeasurements(const Document& doc, bool verify) {
     for (int i = 0; i < doc.nodes.size(); ++i) {
         const auto& node = doc.nodes.at(i);
         if (node.shape.IsNull()) continue;
-        const auto access = doc.stepAccess(node);
+        // X_T retains a pick whitelist even on a fully reconstructed sheet.
+        const auto access = doc.sourceFormat != "X_T" ? doc.stepAccess(node)
+            : !doc.canMeasure() ? StepAccess::Preview
+            : !node.geometryOmitted ? StepAccess::Full
+            : (node.analyticSupports || (node.measurementGeometry && !node.measurementGeometry->IsEmpty()))
+                ? StepAccess::Local : StepAccess::Preview;
         if (access == StepAccess::Full) ++full;
         else if (access == StepAccess::Local) ++local;
         else ++blocked;
@@ -399,24 +418,92 @@ void checkLocalTool(MainWindow& window) {
     const auto reference = measure(*doc, MeasureMode::VertexDistance, a, b);
     require(reference.ok() && std::abs(panel->result().value-reference.value)<1.e-5 &&
             (doc->complete || panel->resultText().contains("局部测量")), "incorrect displayed edge result");
-    report({{"event","localTool"},{"picked",true},{"attempts",attempts},{"matchesEndpoints",true}});
+    // Private diagnostic only. Compare the exact picked instance, endpoints
+    // and unrounded measurement across builds without exporting coordinates.
+    if (qEnvironmentVariableIsSet("EASYVIEWER_VERIFY_PICK")) {
+        QByteArray bytes;
+        QDataStream stream(&bytes, QIODevice::WriteOnly);
+        stream << qint64(picked.node) << panel->result().value;
+        for (const auto& point : {BRep_Tool::Pnt(TopExp::FirstVertex(shape)),
+                                  BRep_Tool::Pnt(TopExp::LastVertex(shape))})
+            stream << point.X() << point.Y() << point.Z();
+        const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+        report({{"event", "privateComparison"}, {"signature", QString::fromLatin1(hash.toHex())}});
+    }
+    report({{"event","localTool"},{"picked",true},{"attempts",attempts},{"matchesEndpoints",true},{"firstExactMs",ms(panel->firstExactNs())}});
     dock->toggleViewAction()->trigger();
 }
 
+QJsonObject limits(const QMap<int,int>& counts) {
+    QJsonObject result;
+    for (auto it=counts.cbegin(); it!=counts.cend(); ++it)
+        result.insert(QString::number(it.key()),it.value());
+    return result;
+}
+
+void reportXtTimings(const XtTimings& x) {
+    QJsonArray slow;
+    for (const auto& s : x.slowest)
+        slow.append(QJsonObject{{"faces",s.faces},{"loops",s.loops},{"fins",s.fins},{"complex",s.complexTrims},
+                                {"blends",s.blends},{"retries",s.retries},{"workMs",ms(s.totalNs)}});
+    report({{"event","xtStages"},{"readFileMs",ms(x.ioNs)},{"decodeMs",ms(x.decodeNs)},
+            {"indexMs",ms(x.indexNs)},{"buildMs",ms(x.buildNs)},{"assemblyMs",ms(x.assemblyNs)},
+            {"boundsMs",ms(x.boundsNs)},{"firstWorkMs",ms(x.firstNs)},{"retryWorkMs",ms(x.retryNs)},
+            {"boundaryWorkMs",ms(x.boundaryNs)},{"validationWorkMs",ms(x.validationNs)},{"meshWorkMs",ms(x.meshNs)},
+            {"p95WorkMs",ms(x.p95Ns)},{"tailMs",ms(x.tailNs)},{"definitions",x.definitions},{"instances",x.instances},
+            {"tasks",x.tasks},{"peakWorkers",x.peakWorkers},{"limitSamples",limits(x.limits)},
+            {"retries",x.retries},{"retryMeshed",x.recovered},{"exact",x.exact},{"approximate",x.approximate},
+            {"omitted",x.omitted},{"supports",x.supports},{"slowDefinitions",slow}});
+}
+
 void reportTimings(const StepTimings& t) {
+#ifdef Q_OS_WIN
+    if (!t.kernel.isEmpty()) {
+        QJsonObject data{{"event","occtTransfer"}};
+        for (auto i = t.kernel.cbegin(); i != t.kernel.cend(); ++i)
+            data.insert(i.key(), qint64(i.value()));
+        report(data);
+    }
+#endif
     QJsonArray slow;
     for (const auto& s : t.slowest)
         slow.append(QJsonObject{{"ordinal",s.ordinal},{"faces",s.faces},{"totalMs",ms(s.totalNs)},
                                {"meshMs",ms(s.meshNs)},{"checkMs",ms(s.checkNs)}});
+#ifdef Q_OS_WIN
+    if (!t.diskHit && !t.reused && t.convertNs) {
+        const auto snapshot = [](const char* event, const MemorySample& m) {
+            QJsonObject row{{"event",event}};
+            if (m.physical) {
+                row["privateCommitBytes"] = qint64(m.footprint);
+                row["workingSetBytes"] = qint64(m.rss);
+                row["availableBytes"] = qint64(m.available);
+                if (m.footprintPeak) row["peakCommitBytes"] = qint64(m.footprintPeak);
+                if (m.rssPeak) row["peakWorkingSetBytes"] = qint64(m.rssPeak);
+            }
+            report(row);
+        };
+        snapshot("beforeTransfer", t.transferStart);
+        snapshot("afterTransfer", t.transferEnd);
+        snapshot("beforeRelease", t.releaseStart);
+        snapshot("afterRelease", t.releaseEnd);
+    }
+#endif
     report({{"event","stepStages"},{"preflightMs",ms(t.preflightNs)},
+#ifndef Q_OS_WIN
+            {"preTransferFootprintBytes",qint64(t.preTransferFootprintBytes)},
+            {"convertFootprintBytes",qint64(t.convertFootprintBytes)},
+            {"convertPeakBytes",qint64(t.convertPeakBytes)},
+            {"convertRssPeakBytes",qint64(t.convertRssPeakBytes)},
+#endif
             {"readCpuMs",ms(t.readCpuNs)},{"transferCpuMs",ms(t.transferCpuNs)},
             {"prepareCpuMs",ms(t.prepareCpuNs)},{"parseMs",ms(t.parseNs)},{"reparseMs",ms(t.reparseNs)},
             {"isolateMs",ms(t.isolateNs)},{"validationMs",ms(t.validationNs)},{"convertMs",ms(t.convertNs)},
             {"bindMs",ms(t.bindNs)},{"releaseMs",ms(t.releaseNs)},{"topologyMs",ms(t.topologyNs)},
             {"boundsMs",ms(t.boundsNs)},{"instanceColorMs",ms(t.styleNs)},{"permissionMs",ms(t.permissionNs)},
             {"verifyMs",ms(t.verifyNs)},
-            {"checkWorkers",t.checkWorkers},{"meshWorkers",t.meshWorkers},{"serialBatches",t.serialBatches},
-            {"dualBatches",t.dualBatches},{"quadBatches",t.quadBatches},{"minBatchRoom",qint64(t.minRoom)},
+            {"checkWorkers",t.checkWorkers},{"meshWorkers",t.meshWorkers},{"serialBatches",t.meshLimits.value(1)},
+            {"dualBatches",t.meshLimits.value(2)},{"quadBatches",t.meshLimits.value(4)},
+            {"checkLimits",limits(t.checkLimits)},{"meshLimits",limits(t.meshLimits)},{"minBatchRoom",qint64(t.minRoom)},
             {"limitedTransfer",t.limitedTransfer},{"shuo",t.shuo},{"styles",t.styles},{"aspects",t.aspects},{"entities",t.entities},
             {"definitions",t.definitions},{"slowDefinitions",slow}});
 }
@@ -484,12 +571,19 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
                     {"candidates",r.candidates},{"submitted",r.submitted},{"retained",r.retained},
                     {"marked",r.affectedInstances}});
         }
-        reportTimings(t);
+        if (doc->sourceFormat == "X_T") {
+            if (!t.reused && !t.diskHit) reportXtTimings(t.xt);
+        } else reportTimings(t);
+        const auto view = v->stats();
+        report({{"event","viewStages"},{"treeMs",ms(w.treeSetupNs())},{"objects",view.objects},
+                {"presentationMs",ms(view.presentationNs)},{"displayMs",ms(view.displayNs)},
+                {"indexMs",ms(view.indexNs)},{"deferred",view.deferred},{"indexed",view.indexed},
+                {"firstDrawMs",ms(view.firstDrawNs)}});
         return {{"beforeRelease", qint64(t.beforeRelease)}, {"afterRelease", qint64(t.afterRelease)},
                 {"diskHit", t.diskHit}, {"cacheBytes", t.cacheBytes}, {"fingerprintMs",ms(t.fingerprintNs)},
                 {"cacheReadMs",ms(t.cacheReadNs)},{"cacheWriteMs",ms(t.cacheWriteNs)},
                 {"batches", t.batches}, {"largestBatch", t.largestBatch}, {"waitMs", t.pausedMs},
-                {"omitted", t.omitted}, {"recovered", t.recovered}, {"event", "localOpen"}, {"fileBytes", QFileInfo(path).size()},
+                {"omitted", t.omitted}, {"recovered", t.recovered}, {"format",doc->sourceFormat}, {"event", "localOpen"}, {"fileBytes", QFileInfo(path).size()},
                 {"complete", doc->complete}, {"canMeasure", doc->canMeasure()}, {"reused",t.reused},
                 {"readMs", ms(t.readNs)}, {"transferMs", ms(t.transferNs)},
                 {"extractMs", ms(t.extractNs)}, {"meshMs", ms(t.meshNs)},
@@ -800,7 +894,7 @@ int main(int argc, char** argv) {
             require(QApplication::platformName() == nativePlatform, "native desktop required");
             const auto path = args[2];
             const auto suffix = QFileInfo(path).suffix().toLower();
-            require(suffix == "stp" || suffix == "step", "provide one local STEP");
+            require(suffix == "stp" || suffix == "step" || suffix == "x_t", "provide one local STEP or X_T");
             report(machine());
             MainWindow w({}, systemMemory, cache);
             expose(w);
@@ -809,6 +903,7 @@ int main(int argc, char** argv) {
             checkLocalMeasurements(*w.viewport()->document(),verify);
             if (openOnly) {
                 checkLocalScene(w.viewport());
+                if (verify) checkLocalTool(w);
                 require(w.close(), "close failed");
                 return 0;
             }

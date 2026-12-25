@@ -41,6 +41,7 @@ public:
     bool previewingGuide() const { return isGuide(building_); }
     int precision() const;
     static QString guideName(SnapKind kind);
+    qint64 firstExactNs() const { return firstExactNs_; }
     const Measurement& result() const { return result_; }
     Entity first() const { return first_; }
     Entity second() const { return second_; }
@@ -71,6 +72,9 @@ private:
     DocumentPtr document_;
     Entity first_, second_;
     Measurement result_;
+    qint64 firstExactNs_ = 0;
+    // Bound to the current immutable document. Never populated by display estimates.
+    std::optional<std::pair<QSet<int>,Measurement>> lastExactBounds_;
     QSet<int> selection_, hidden_;
     bool active_ = false;
     bool clipped_ = false;

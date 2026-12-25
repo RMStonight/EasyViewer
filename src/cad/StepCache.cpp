@@ -5,6 +5,7 @@
 
 #include <QCryptographicHash>
 #include <QDataStream>
+#include <QDir>
 #include <QFile>
 #include <QLockFile>
 #include <QSaveFile>
@@ -63,15 +64,36 @@ QString localDirectory(const QString& path) {
     return QDir(clean).isRoot() ? QString{} : clean;
 }
 
+#ifdef Q_OS_WIN
+bool localDrive(const QString& path) {
+    if (path.size() < 3 || path.at(1) != ':' || path.at(2) != '/') return false;
+    const auto root = QDir::toNativeSeparators(path.left(3));
+    const auto type = GetDriveTypeW(reinterpret_cast<LPCWSTR>(root.utf16()));
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK;
+}
+#endif
+
+bool directDirectory(const QFileInfo& info) {
+#ifdef Q_OS_WIN
+    // A junction is distinct from a symbolic link. Check parents before
+    // accessing the leaf, including when EasyViewerCache does not exist yet.
+    const auto path = info.filePath();
+    if (!localDrive(path)) return false;
+    for (auto slash = path.indexOf('/', 3); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+        const QFileInfo parent(path.left(slash));
+        if (parent.isJunction() || parent.isSymbolicLink()) return false;
+    }
+    if (info.isJunction()) return false;
+#endif
+    return !info.isSymbolicLink();
+}
+
 bool localVolume(const QString& path) {
 #ifdef Q_OS_MACOS
     struct statfs status {};
     return statfs(QFile::encodeName(path).constData(), &status) == 0 && (status.f_flags & MNT_LOCAL);
 #elif defined(Q_OS_WIN)
-    const auto root = QDir::toNativeSeparators(QFileInfo(path).canonicalFilePath().left(3));
-    if (root.size() != 3 || root.at(1) != ':') return false;
-    const auto type = GetDriveTypeW(reinterpret_cast<LPCWSTR>(root.utf16()));
-    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK;
+    return localDrive(QFileInfo(path).canonicalFilePath());
 #else
     return isLocalPath(path);
 #endif
@@ -79,14 +101,14 @@ bool localVolume(const QString& path) {
 
 bool usable(const QString& path) {
     const QFileInfo info(path);
-    return !path.isEmpty() && !info.isSymbolicLink() && info.isDir() && localVolume(path);
+    return !path.isEmpty() && directDirectory(info) && info.isDir() && localVolume(path);
 }
 
 bool prepare(const QString& path) {
     if (path.isEmpty()) return false;
     const QFileInfo info(path);
-    if (info.isSymbolicLink()) return false;
-    if (info.exists()) return usable(path);
+    if (!directDirectory(info)) return false;
+    if (info.exists()) return info.isDir() && localVolume(path);
     // The user's chosen parent must still be mounted. Never recreate an
     // unplugged disk's mount point or any of the directories above it.
     const auto permissions = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
@@ -111,7 +133,7 @@ bool writableDirectory(const QString& path, QString* error) {
         QTemporaryFile probe(QDir(path).filePath(".easyviewer-test-XXXXXX"));
         if (probe.open() && probe.write("1", 1) == 1 && probe.flush()) return true;
     }
-    if (error) *error = QStringLiteral("无法使用缓存目录。请选择已连接、可读写的本地磁盘目录，避免使用符号链接。");
+    if (error) *error = QStringLiteral("无法使用缓存目录。请选择已连接、可读写的本地磁盘目录，避免使用符号链接或目录联接。");
     return false;
 }
 
@@ -559,7 +581,7 @@ StepCache::Ticket StepCache::begin() const {
     std::lock_guard guard(commit_);
     Ticket ticket;
     ticket.session = session_.load();
-    if (!enabled() || !quotaBytes_ || directory_.isEmpty() || QFileInfo(directory_).isSymbolicLink()) return ticket;
+    if (!enabled() || !quotaBytes_ || directory_.isEmpty() || !directDirectory(QFileInfo(directory_))) return ticket;
     ticket.directory = directory_;
     ticket.quotaBytes = quotaBytes_;
     if (usable(directory_)) ticket.revision = revision(directory_);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/ImportResult.h"
+#include "core/ImportBudget.h"
 
 #include <QMap>
 #include <QStringList>
@@ -32,7 +33,7 @@ struct Occurrence {
     // Non-null for leaves only. Geometry and styles are already in world coordinates.
     TopoDS_Shape shape;
     std::optional<Quantity_Color> color;
-    Bounds bounds; // For camera focus. Partial imports may use conservative display bounds.
+    Bounds bounds; // Camera and pick candidates. Never authorize a measurement from this box.
     TopLoc_Location localToParent, localToWorld;
     QVector<ShapeColor> subshapeColors;
     bool geometryOmitted = false; // A partial display must not stand in for the entire part.
@@ -48,8 +49,26 @@ struct Occurrence {
 struct XdeStorage;
 class ImportPolicy;
 
-// Nanoseconds. X_T shares the cache fields and reports all source work in readNs.
-// STEP reports each stage separately. Extraction excludes triangulation.
+// Timings are local to one read. Do not serialize them or reuse on cache hits.
+struct XtDefinitionTime {
+    int ordinal = 0, faces = 0, loops = 0, fins = 0, complexTrims = 0, blends = 0;
+    int retries = 0;
+    qint64 totalNs = 0;
+};
+
+struct XtTimings {
+    qint64 ioNs = 0, decodeNs = 0, indexNs = 0, buildNs = 0, assemblyNs = 0, boundsNs = 0;
+    // Aggregate worker time. Attempts and stages describe the same work.
+    qint64 firstNs = 0, retryNs = 0, boundaryNs = 0, validationNs = 0, meshNs = 0;
+    qint64 p95Ns = 0, tailNs = 0;
+    int definitions = 0, instances = 0, tasks = 0, peakWorkers = 0;
+    int retries = 0, recovered = 0, exact = 0, approximate = 0, omitted = 0, supports = 0;
+    QMap<int,int> limits; // Budget samples, not actual simultaneous execution.
+    QVector<XtDefinitionTime> slowest; // Anonymous, bounded, in descending work time.
+};
+
+// Nanoseconds. X_T reports all source work in readNs, with detail in xt.
+// STEP extraction excludes triangulation.
 struct StepDefinitionTime {
     int ordinal = 0, faces = 0;
     qint64 checkNs = 0, meshNs = 0, totalNs = 0;
@@ -63,10 +82,18 @@ struct StepTimings {
     qint64 preflightNs = 0, fingerprintNs = 0, cacheReadNs = 0, cacheWriteNs = 0, cacheBytes = 0;
     qint64 parseNs = 0, reparseNs = 0, isolateNs = 0, validationNs = 0;
     qint64 convertNs = 0, bindNs = 0, releaseNs = 0;
+    quint64 preTransferFootprintBytes = 0, convertFootprintBytes = 0;
+    quint64 convertPeakBytes = 0, convertRssPeakBytes = 0;
+#ifdef Q_OS_WIN
+    MemorySample transferStart, transferEnd, releaseStart, releaseEnd;
+    // Preserve the Windows 1.0.1 report layout. Upstream OCCT leaves this empty.
+    QMap<QString,quint64> kernel;
+#endif
     qint64 topologyNs = 0, boundsNs = 0, styleNs = 0, permissionNs = 0, verifyNs = 0;
     qint64 readCpuNs = 0, transferCpuNs = 0, prepareCpuNs = 0;
     int entities = 0, definitions = 0, checkWorkers = 1, meshWorkers = 1;
-    int serialBatches = 0, dualBatches = 0, quadBatches = 0;
+    QMap<int,int> checkLimits, meshLimits;
+    XtTimings xt;
     quint64 minRoom = 0;
     QVector<StepDefinitionTime> slowest;
     quint64 beforeRelease = 0, afterRelease = 0;

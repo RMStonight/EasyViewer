@@ -2,7 +2,9 @@
 
 ## 接手已有工程
 
-**Windows 11** 请使用 [Windows 11 开发交接中的指令](docs/11-windows.md#直接交给-windows-上的-codex)，从 W01 开始。用户已在 D20 明确追加该平台。
+**v1.0.1 起**　遵循 [AGENTS.md](AGENTS.md) 的 D28。两端使用原版 OCCT，不再尝试优化内核。保留应用层并行、内存保护、缓存和精测回归。
+
+**Windows 11** 见 [Windows 构建](docs/11-windows.md) 和 [应用层动态多核](docs/17-windows-adaptive-import.md)。合并前核对 Windows 实包对应的源码和本地改动。
 
 **macOS** 请先读 [工作记录](work/STATUS.md) 的最新条目，再按 [本机内测说明](RUN.md) 复跑。`dev` 和 `release` 用于 Mac，`win11` 单独构建。
 

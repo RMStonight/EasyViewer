@@ -646,12 +646,12 @@ inline TopoDS_Face trimmed(Envelope& ball, const QVector<Trim>& trims) {
     int budget=2048,cutBudget=8192;
     for (int i=0;i<trims.size();++i) {
         const auto& trim=trims[i];
-        const auto& path=stations[i];
+        const auto& trimPath=stations[i];
         auto uv=[&](int j) {
-            const auto& s=path[j];
+            const auto& s=trimPath[j];
             return coord(s,trim.side>=0 ? double(trim.side) : s.parameter(trim.points[j]));
         };
-        for (int j=1;j<path.size();++j) {
+        for (int j=1;j<trimPath.size();++j) {
             const auto a=uv(j-1), b=uv(j);
             if (trim.side>=0) require((a.X()<b.X())==(trim.side==0));
             const auto p=surface->Value(a.X(),a.Y()), q=surface->Value(b.X(),b.Y());

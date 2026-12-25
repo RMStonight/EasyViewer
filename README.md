@@ -2,7 +2,7 @@
 
 **离线三维 CAD 查看器，面向机械装配检查和安装尺寸复核。** 打开模型，沿装配树找到零件，在原始几何上量孔距、查间隙，再把带标注的视图保存为图片。整个过程在本机完成，无需安装原设计软件或上传模型。
 
-[下载 v1.0.0 · Windows 和 macOS](https://github.com/RMStonight/EasyViewer/releases/tag/v1.0.0) · [1.0.0 发布说明](release/v1.0.0.md) · [Windows 升级清单](docs/16-windows-upgrade.md) · [使用指南](release/README_使用说明.md) · [macOS 构建与启动](RUN.md) · [Windows 11 适配](docs/11-windows.md) · [测量定义](docs/05-geometry.md)
+[下载最新发布版 · Windows 和 macOS](https://github.com/RMStonight/EasyViewer/releases/latest) · [1.0.1 发布说明](release/v1.0.1.md) · [使用指南](release/README_使用说明.md) · [macOS 构建与启动](RUN.md) · [Windows 构建与启动](docs/11-windows.md) · [测量定义](docs/05-geometry.md)
 
 ![EasyViewer 装配窗口，左侧为装配树，右侧为带压盖、滚珠、保持架与键槽的轴承座总成](docs/images/assembly.png)
 
@@ -59,8 +59,8 @@ EasyViewer 使用 **C++20、Qt 6 Widgets、Open CASCADE Technology 和 CMake**�
 
 | 系统 | 当前可用范围 |
 | --- | --- |
-| macOS · Apple Silicon | 1.0.0 独立包，临时签名。构建目标为 macOS 26.0 起，已在 M2、macOS 26.3 验证。独立应用未公证，第二台 Mac 未测 |
-| Windows 11 · x64 | 1.0.0 免安装包。完整解压后运行 EasyViewer.exe。主程序未签名，本轮未在 Windows 实机复测 |
+| macOS · Apple Silicon | 独立包，临时签名。构建目标为 macOS 26.0 起，已在 M2、macOS 26.3 验证。独立应用未公证，第二台 Mac 未测 |
+| Windows 11 · x64 | 免安装包。完整解压后运行 EasyViewer.exe，保留同目录的 DLL、插件及 OCCT 资源。主程序未签名 |
 
 ## 在 Mac 上试用示例
 
@@ -73,5 +73,7 @@ open -a "$PWD/build/release/EasyViewer.app" "$PWD/build/release/BearingAssembly.
 ```
 
 `bearing_demo` 是可选目标，仅在本机生成截图中的 STEP 装配。也可直接打开[双孔安装板](fixtures/F01_mount.step)练习测量，两个 Ø6.50 mm 孔的中心距为 80.00 mm。
+
+1.0.1 两端均使用原版 OCCT 7.9.3。EasyViewer 在应用层按可用资源调度 STEP 拓扑检查、网格剖分和 X_T 分批重建。STEP 读取和几何转换仍为串行。可在「帮助 → 模型加载统计…」查看加载来源、分阶段用时和并发情况。
 
 [工程架构](docs/03-architecture.md) · [合成样件](fixtures/README.md) · [构建与打包](RUN.md) · [验证记录](work/STATUS.md)

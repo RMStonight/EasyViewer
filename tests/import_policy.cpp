@@ -39,7 +39,11 @@ int main() {
     require(policy.checkpoint("normal",64*M));
     const auto meshLimit = [&] { return policy.threadLimit(StepOperation::Mesh, 512, 8, 4); };
     require(policy.threadLimit(StepOperation::Mesh, 12, 8, 4) == 1);
-    require(meshLimit() == 1 && meshLimit() == 2 && meshLimit() == 4);
+    require(meshLimit() == 1 && meshLimit() == 2 && meshLimit() == 3 && meshLimit() == 4);
+    require(policy.threadLimit(StepOperation::Mesh, 512, 8, 12) == 5);
+    require(policy.threadLimit(StepOperation::Mesh, 512, 8, 12) == 6);
+    require(policy.threadLimit(StepOperation::Mesh, 512, 8, 12) == 7);
+    require(policy.threadLimit(StepOperation::Mesh, 512, 4, 12) == 3);
     m.available = 960*M;
     require(policy.checkpoint("lower",64*M));
     require(meshLimit() == 1);

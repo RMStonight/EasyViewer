@@ -3,16 +3,22 @@
 #include "cad/Import.h"
 #include "cad/Measure.h"
 #include "cad/XtGeometry.h"
+#include "cad/XtBuild.h"
+#include "core/ImportBudget.h"
+#include <thread>
 #include "cad/XtImport.h"
 #include "xt_sample.h"
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QDebug>
 #include <cmath>
@@ -26,7 +32,60 @@ void check(bool ok, const char* reason) {
 }
 void checkNear(double a, double b) { check(std::abs(a-b) < 1.e-5, "value mismatch"); }
 
-void inspect(const QString& path) {
+// Compare production reads in memory only. Never emit source names, shape
+// identifiers, measurements or coordinates, even on a mismatch.
+void compareSerial(const QString& path, const Document& a) {
+    constexpr auto key = "EASYVIEWER_XT_THREADS";
+    const auto prior = qgetenv(key);
+    const auto reset = qScopeGuard([&] { if (prior.isNull()) qunsetenv(key); else qputenv(key,prior); });
+    check(qputenv(key,"1"),"cannot request serial reference");
+    const auto b = importXt(path,18,1000.).document;
+    check(b && b->stepTimings.xt.peakWorkers == 1 && a.nodes.size()==b->nodes.size() &&
+          a.complete==b->complete && a.partialMeasurement==b->partialMeasurement &&
+          a.displayTriangleCount==b->displayTriangleCount && a.warnings==b->warnings,
+          "serial and adaptive models differ");
+    int shapes=0, lengths=0;
+    for (int i=0; i<a.nodes.size(); ++i) {
+        const auto& x=a.nodes.at(i);
+        const auto& y=b->nodes.at(i);
+        check(x.id==y.id && x.definitionId==y.definitionId && x.name==y.name && x.parent==y.parent &&
+              x.geometryOmitted==y.geometryOmitted && x.shape.IsNull()==y.shape.IsNull() &&
+              x.displayTriangleCount==y.displayTriangleCount && x.subshapeColors.size()==y.subshapeColors.size(),
+              "instance identity, colour or display mismatch");
+        if (x.shape.IsNull()) continue;
+        for (int j=0; j<x.subshapeColors.size(); ++j)
+            check(x.subshapeColors[j].color.IsEqual(y.subshapeColors[j].color),"colour mismatch");
+        TopTools_IndexedMapOfShape left,right;
+        TopExp::MapShapes(x.shape,left);
+        TopExp::MapShapes(y.shape,right);
+        check(left.Extent()==right.Extent(),"different topology");
+        for (int j=1; j<=left.Extent(); ++j) {
+            const auto& u=left(j);
+            const auto& v=right(j);
+            const bool allowed=x.measurementGeometry->Contains(u);
+            check(u.ShapeType()==v.ShapeType() && u.Orientation()==v.Orientation() &&
+                  allowed==y.measurementGeometry->Contains(v) &&
+                  (x.analyticSupports && x.analyticSupports->Contains(u))==
+                  (y.analyticSupports && y.analyticSupports->Contains(v)),"permission or topology mismatch");
+            ++shapes;
+            if (u.ShapeType()==TopAbs_VERTEX)
+                check(BRep_Tool::Pnt(TopoDS::Vertex(u)).Distance(BRep_Tool::Pnt(TopoDS::Vertex(v))) < 1.e-7,
+                      "different world vertex");
+            if (u.ShapeType()!=TopAbs_EDGE) continue;
+            const auto m=measure(a,MeasureMode::EdgeLength,{a.generation,i,u});
+            const auto n=measure(*b,MeasureMode::EdgeLength,{b->generation,i,v});
+            check(m.ok()==n.ok() && (allowed || !m.ok()),"edge authorization mismatch");
+            if (m.ok()) {
+                check(std::abs(m.value-n.value)<1.e-7,"different measured length");
+                ++lengths;
+            }
+        }
+    }
+    qInfo() << "serial comparison passed, shapes" << shapes << "measured lengths" << lengths
+            << "serial source ms" << b->stepTimings.readNs/1e6;
+}
+
+void inspect(const QString& path, bool compare=false) {
     QElapsedTimer timer;
     timer.start();
     const auto result = importXt(path,17,1000.);
@@ -34,6 +93,19 @@ void inspect(const QString& path) {
     const auto& d = *result.document;
     qInfo() << "ms" << timer.elapsed() << "faces" << d.displayFaceCount
             << "triangles" << d.displayTriangleCount << "complete" << d.complete;
+    const auto& t = d.stepTimings.xt;
+    qInfo() << "X_T tasks" << t.tasks << "peak" << t.peakWorkers << "budget samples" << t.limits
+            << "ms decode/index/build/tail/assembly/bounds" << t.decodeNs/1e6 << t.indexNs/1e6
+            << t.buildNs/1e6 << t.tailNs/1e6 << t.assemblyNs/1e6 << t.boundsNs/1e6;
+    qInfo() << "X_T work ms first/retry/boundary/check/mesh" << t.firstNs/1e6 << t.retryNs/1e6
+            << t.boundaryNs/1e6 << t.validationNs/1e6 << t.meshNs/1e6
+            << "retries/meshed" << t.retries << t.recovered << "p95 ms" << t.p95Ns/1e6;
+    check(t.peakWorkers > 0 && !t.limits.isEmpty() && t.peakWorkers <= t.limits.lastKey()
+          && t.recovered <= t.retries && t.firstNs+t.retryNs == t.boundaryNs+t.validationNs+t.meshNs,
+          "inconsistent work accounting");
+    for (const auto& part : t.slowest)
+        qInfo() << "X_T work ms" << part.totalNs/1e6 << "faces/loops/fins/complex/blends/retries"
+                << part.faces << part.loops << part.fins << part.complexTrims << part.blends << part.retries;
     int bodies=0, points=0, edges=0, faces=0, styles=0, supports=0;
     bool measured=false;
     for (int i = 0; i < d.nodes.size(); ++i) {
@@ -73,6 +145,7 @@ void inspect(const QString& path) {
               d.bounds.min[i]<=d.bounds.max[i], "invalid display bounds");
     for (const auto& warning : d.warnings) qInfo().noquote() << warning;
     check(d.displayTriangleCount>0 && measured, "no measurable boundary");
+    if (compare) compareSerial(path,d);
     if (!d.complete) {
         check(!measureBounds(d,{}).ok(),"partial model incorrectly measurable");
         QSet<int> visible;
@@ -183,7 +256,86 @@ void originalSurfaces() {
     check(g.build({7},{}).omitted==1, "short arc accepted as a closed rim");
 }
 
+void splitDefinitions() {
+    auto nodes = xt::decode(xtSample());
+    // A sheet with many independently owned rings. Alternating face colours
+    // catch reordering at slice boundaries. The faces share source edges.
+    QVector<int> faces;
+    QHash<int, Quantity_Color> colors;
+    for (int i = 0; i < 72; ++i) {
+        const int f = 100+i*5;
+        for (auto [src,dst] : {std::pair{7,f}, {8,f+1}, {13,f+2}, {14,f+3}, {15,f+4}}) {
+            auto copy = nodes.value(src);
+            nodes.insert(dst,std::move(copy));
+        }
+        nodes[f].values[5] = f+1;
+        nodes[f+1].values[2] = f+2;
+        nodes[f+1].values[3] = f;
+        for (int j=0; j<3; ++j) {
+            auto& fin = nodes[f+2+j].values;
+            fin[1] = f+1;
+            fin[2] = f+2+(j+1)%3;
+            fin[3] = f+2+(j+2)%3;
+        }
+        faces.append(f);
+        colors.insert(f,Quantity_Color(i%2 ? Quantity_NOC_RED : Quantity_NOC_BLUE1));
+    }
+    const auto owner = std::this_thread::get_id();
+    const std::function<bool()> stop = [&] {
+        check(owner == std::this_thread::get_id(),"called user cancellation from a geometry task");
+        return false;
+    };
+    const auto direct = xt::Geometry(nodes,1000.,stop).build(faces,colors);
+    std::vector<xt::Definition> defs;
+    defs.push_back({4,2,faces,{}});
+    defs.push_back({5,1,{7},{}});
+    defs.push_back({6,1,{},{}});
+    XtTimings t;
+    primeImportCpu();
+    xt::buildDefinitions(nodes,1000.,colors,defs,t,stop,[&](QString){
+        check(owner == std::this_thread::get_id(),"called progress from a geometry task");
+    });
+    const auto& built = *defs[0].result;
+    check(t.definitions==3 && t.instances==4 && t.tasks>3 && t.peakWorkers>=1 &&
+          t.exact==faces.size()+1 && t.retries==0 && t.slowest.size()==3,"work accounting");
+    check(built.shape.NbChildren()==direct.shape.NbChildren() && built.triangles==direct.triangles &&
+          built.original.Extent()==direct.original.Extent() && built.colors.size()==faces.size() &&
+          defs[1].result->surfaces==1 && defs[2].result->shape.IsNull(),"sliced definition changed");
+    int j=0;
+    for (TopExp_Explorer it(built.shape,TopAbs_FACE);it.More();it.Next(),++j)
+        check(built.colors.at(j).shape.IsSame(it.Current()) &&
+              built.colors.at(j).color.IsEqual(direct.colors.at(j).color) &&
+              built.original.Contains(it.Current()),"face order or authorizations changed");
+    check(j==faces.size(),"lost faces in ordered merge");
+
+    // A cancellation after submission must join the workers. The next read
+    // must see neither partial geometry nor an exception from a previous job.
+    bool planned = false, cancelled = false;
+    int checks = 0;
+    defs[0].result.reset();
+    try {
+        XtTimings partial;
+        xt::buildDefinitions(nodes,1000.,colors,defs,partial,[&] {
+            check(owner==std::this_thread::get_id(),"concurrent cancel callback");
+            return planned && ++checks>=3;
+        },[&](QString){ planned=true; });
+    } catch (const std::runtime_error& e) {
+        cancelled = QString::fromUtf8(e.what()).contains("取消");
+    }
+    check(cancelled && !defs[0].result,"late cancellation published a result");
+    nodes[102].values[2] = 104; // invalid next/previous pair in one task
+    bool rejected=false;
+    try {
+        XtTimings invalid;
+        xt::buildDefinitions(nodes,1000.,colors,defs,invalid,stop,{});
+    } catch (const std::runtime_error& e) {
+        rejected = QString::fromUtf8(e.what()).contains("环路");
+    }
+    check(rejected && !defs[0].result,"failed batch published a result");
+}
+
 void synthetic() {
+    splitDefinitions();
     originalSurfaces();
     planarContact();
     {
@@ -305,6 +457,8 @@ void synthetic() {
     const auto shared=importXt(path,10,1000.).document;
     check(shared && shared->nodes.size()==3 && shared->nodes[1].id!=shared->nodes[2].id &&
           shared->nodes[1].definitionId==shared->nodes[2].definitionId,"repeated instance");
+    check(shared->stepTimings.xt.definitions==1 && shared->stepTimings.xt.instances==2,
+          "shared definition built twice");
     checkNear(measureBounds(*shared,{}).bounds.span(0),430.);
     inspect(path);
     // A 30 mm edge far from the definition's origin collapses if its world
@@ -331,7 +485,8 @@ void synthetic() {
 
 int main(int argc,char** argv) try {
     QCoreApplication app(argc,argv);
-    if (argc==2) inspect(app.arguments().at(1));
+    if (argc==3 && app.arguments().at(1)=="--verify-serial") inspect(app.arguments().at(2),true);
+    else if (argc==2) inspect(app.arguments().at(1));
     else synthetic();
     return 0;
 } catch (const std::exception& e) {

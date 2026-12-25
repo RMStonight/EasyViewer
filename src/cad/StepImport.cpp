@@ -884,6 +884,7 @@ private:
             }
         });
         stats.checkWorkers = std::max(stats.checkWorkers, workers);
+        ++stats.checkLimits[workers];
         stats.topologyNs += check.nsecsElapsed();
         indicator_.check();
         if (!valid) {
@@ -922,9 +923,7 @@ private:
             });
             indicator_.check();
             stats.meshWorkers = std::max(stats.meshWorkers, limit);
-            if (limit == 4) ++stats.quadBatches;
-            else if (limit == 2) ++stats.dualBatches;
-            else ++stats.serialBatches;
+            ++stats.meshLimits[limit];
             if (policy && (!stats.minRoom || policy->room() < stats.minRoom)) stats.minRoom = policy->room();
             if (policy && count >= 64) {
                 quint64 triangles = 0;
@@ -996,6 +995,7 @@ ImportResult importStep(const QString& path, quint64 generation,
                         const std::function<bool()>& cancelled,
                         const std::function<void(QString)>& progress, ImportPolicy* policy) {
     try {
+        primeImportCpu();
         Handle(BreakIndicator) indicator = new BreakIndicator(cancelled, policy);
         const auto stage = [&](const QString& text) {
             if (progress)
@@ -1146,9 +1146,22 @@ ImportResult importStep(const QString& path, quint64 generation,
             step.SetSystemLengthUnit(1.);
             if (large) indicator->reportTransfer(progress);
             if (policy) policy->setTransferring(true);
+            const auto preTransfer = systemMemory();
+#ifdef Q_OS_WIN
+            times.transferStart = preTransfer;
+#endif
+            times.preTransferFootprintBytes = preTransfer.footprint;
             phase.start();
             const bool transferred = reader.Transfer(xde, indicator->Start());
             times.convertNs = phase.nsecsElapsed();
+            // Record cumulative peaks before binding and disposing the XDE reader.
+            const auto atTransfer = systemMemory();
+#ifdef Q_OS_WIN
+            times.transferEnd = atTransfer;
+#endif
+            times.convertFootprintBytes = atTransfer.footprint;
+            times.convertPeakBytes = atTransfer.footprintPeak;
+            times.convertRssPeakBytes = atTransfer.rssPeak;
             indicator->reportTransfer({});
             indicator->check();
             if (!transferred || step.NbShapes() == 0)
@@ -1170,7 +1183,12 @@ ImportResult importStep(const QString& path, quint64 generation,
                 preview.bind(step.StepModel(),session->TransferReader()->TransientProcess(),plan,*indicator);
                 times.bindNs = phase.nsecsElapsed();
             }
+#ifdef Q_OS_WIN
+            times.releaseStart = systemMemory();
+            times.beforeRelease = times.releaseStart.footprint;
+#else
             if (policy) times.beforeRelease = systemMemory().footprint;
+#endif
             phase.start();
             break;
         }
@@ -1180,11 +1198,17 @@ ImportResult importStep(const QString& path, quint64 generation,
         if (policy) malloc_zone_pressure_relief(nullptr, 0);
 #endif
         times.releaseNs = phase.nsecsElapsed();
+#ifdef Q_OS_WIN
+        times.releaseEnd = systemMemory();
+        times.afterRelease = times.releaseEnd.footprint;
+#endif
         if (policy) {
             policy->setTransferring(false);
             releasePolicy.dismiss();
             times.limitedTransfer = policy->limitedTransfer();
+#ifndef Q_OS_WIN
             times.afterRelease = systemMemory().footprint;
+#endif
         }
         times.transferNs = timer.nsecsElapsed();
         times.transferCpuNs = processCpuNs() - cpu;

@@ -1,5 +1,6 @@
 #include "view/Viewport.h"
 #include "view/MeasurementVisibility.h"
+#include "view/PickIndex.h"
 #include "view/PinLayer.h"
 #include "view/GizmoLayer.h"
 #include <QToolTip>
@@ -11,13 +12,12 @@
 #include "platform/NativeView.h"
 
 #include "cad/Measure.h"
-#include "cad/CurveExtrema.h"
+#include "view/Presentation.h"
 #include <BRepBndLib.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <V3d_DirectionalLight.hxx>
 #include <V3d_AmbientLight.hxx>
-#include <AIS_ColoredShape.hxx>
 #include <AIS_InteractiveContext.hxx>
 #include <OpenGl_GraphicDriver.hxx>
 #include <Image_PixMap.hxx>
@@ -26,11 +26,9 @@
 #include <Graphic3d_ClipPlane.hxx>
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_PointAspect.hxx>
-#include <Select3D_SensitivePoint.hxx>
-#include <SelectMgr_Selection.hxx>
-#include <StdSelect_BRepOwner.hxx>
 #include <TopExp.hxx>
-#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
 #include <gp_Lin.hxx>
@@ -44,7 +42,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <map>
 #include <utility>
 
 namespace rcv {
@@ -56,92 +53,8 @@ constexpr Qt::WindowFlags viewFlags = Qt::MSWindowsOwnDC;
 constexpr Qt::WindowFlags viewFlags{};
 #endif
 using Object = Handle(AIS_Shape);
-using Lines = QVector<Handle(Prs3d_LineAspect)>;
 constexpr float faceHighlightTransparency = .22f;
 Quantity_Color rgb(double r, double g, double b) { return {r, g, b, Quantity_TOC_sRGB}; }
-// 0..8 are reserved for standard AIS_Shape selections.
-constexpr int extremaMode = 9;
-int mode(TopAbs_ShapeEnum type, SnapKind snap = SnapKind::Original) {
-    if (type == TopAbs_VERTEX && snap == SnapKind::Extremum) return extremaMode;
-    if (type == TopAbs_VERTEX && snap == SnapKind::CircleCenter) type = TopAbs_EDGE;
-    return type == TopAbs_SHAPE ? 0 : AIS_Shape::SelectionMode(type);
-}
-
-class SnapOwner final : public StdSelect_BRepOwner {
-public:
-    SnapOwner(const TopoDS_Shape& edge, const Handle(SelectMgr_SelectableObject)& obj,
-              const gp_Pnt& p, SnapKind kind, double t = 0.)
-        : StdSelect_BRepOwner(edge, obj, 0, true), anchor{p,kind}, parameter(t) {}
-
-    // PinLayer draws a screen-facing symbol. The default owner would
-    // highlight the entire source edge rather than the point being picked.
-    void HilightWithColor(const Handle(PrsMgr_PresentationManager)&,
-                          const Handle(Prs3d_Drawer)&, int) override {}
-    const InputAnchor anchor;
-    const double parameter;
-};
-
-// Share the native vertex selector and its depth, visibility and instance
-// handling. OCCT builds this index on activation, never on each mouse move.
-template<class Base>
-class PointSelectable final : public Base {
-public:
-    using Base::Base;
-
-private:
-    void ComputeSelection(const Handle(SelectMgr_Selection)& selection, int selectionMode) override {
-        if (selectionMode != extremaMode) {
-            Base::ComputeSelection(selection, selectionMode);
-            if (selectionMode != mode(TopAbs_VERTEX)) return;
-        }
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(this->Shape(), TopAbs_EDGE, edges);
-        for (int i = 1; i <= edges.Extent(); ++i) {
-            const auto& edge = edges(i);
-            if (selectionMode == extremaMode) {
-                for (const auto& hit : curveExtrema(edge)) {
-                    Handle(SnapOwner) owner = new SnapOwner(edge, this, hit.point, SnapKind::Extremum, hit.parameter);
-                    selection->Add(new Select3D_SensitivePoint(owner, hit.point));
-                }
-            } else if (const auto center = segmentMidpoint(edge)) {
-                Handle(SnapOwner) owner = new SnapOwner(edge, this, *center, SnapKind::Midpoint);
-                selection->Add(new Select3D_SensitivePoint(owner, *center));
-            }
-        }
-    }
-};
-
-Object presentation(const Occurrence& item, Lines& boundaries, bool mesh) {
-    Object obj;
-    Handle(AIS_ColoredShape) colored;
-    if (item.subshapeColors.isEmpty()) {
-        obj = mesh ? new AIS_Shape(item.shape) : new PointSelectable<AIS_Shape>(item.shape);
-    } else {
-        colored = mesh ? new AIS_ColoredShape(item.shape) : new PointSelectable<AIS_ColoredShape>(item.shape);
-        obj = colored;
-    }
-    obj->Attributes()->SetAutoTriangulation(false);
-    obj->SetMaterial(Graphic3d_NameOfMaterial_Satin);
-    obj->SetColor(item.color.value_or(rgb(.54,.68,.80)));
-    // AIS batches shaded geometry by drawer identity. Keep one drawer per
-    // exact color within an occurrence, never across independent instances.
-    std::map<std::array<double, 3>, Handle(AIS_ColoredDrawer)> drawers;
-    for (const auto& style : item.subshapeColors) {
-        const auto& c = style.color;
-        auto& drawer = drawers[{c.Red(), c.Green(), c.Blue()}];
-        if (!drawer) {
-            colored->ChangeCustomAspectsMap().UnBind(style.shape);
-            colored->SetCustomColor(style.shape, c);
-            drawer = colored->CustomAspectsMap().Find(style.shape);
-            if (drawer->HasOwnFaceBoundaryAspect()) boundaries.append(drawer->FaceBoundaryAspect());
-        } else {
-            colored->ChangeCustomAspectsMap().Bind(style.shape, drawer);
-        }
-    }
-    obj->Attributes()->SetFaceBoundaryAspect(boundaries.front());
-    obj->Attributes()->SetFaceBoundaryDraw(true);
-    return obj;
-}
 
 // Counts actual OCCT lifetimes, including references outside Scene. All
 // construction and release of these resources takes place on the GUI thread.
@@ -178,9 +91,11 @@ struct Viewport::Scene {
     QVector<Object> objects; // Indexed by occurrence, never by name or shared definition.
     QHash<const SelectMgr_SelectableObject*, int> indices;
     QBitArray active;
+    PickIndex pickIndex;
+    Stats stats;
     SnapKind snap = SnapKind::Original;
     FaceUse faceUse = FaceUse::Bounded;
-    Lines boundaries;
+    BoundaryLines boundaries;
     bool large = false, reduced = false, linesVisible = true;
     double normalCulling = 0., largestPart = 0.;
 
@@ -190,6 +105,10 @@ struct Viewport::Scene {
 #ifdef Q_OS_MACOS
         // The Qt child already owns a native double-buffered Cocoa surface.
         driver->ChangeOptions().useSystemBuffer = true;
+#elif defined(Q_OS_WIN)
+        // The windowed WGL surface is composited by DWM. Blocking on another
+        // swap interval here stalls the UI thread on some virtual displays.
+        driver->ChangeOptions().swapInterval = 0;
 #endif
         viewer = new V3d_Viewer(driver);
         // A single axial headlight gives identical brightness to three
@@ -300,17 +219,25 @@ struct Viewport::Scene {
         if (active.testBit(i)) return;
         // Display(..., -1) skips selector registration. Activate alone can
         // create an owner without making it discoverable by MoveTo.
-        if (large) context->Load(objects.at(i), mode(type, snap));
-        context->Activate(objects.at(i), mode(type, snap));
+        QElapsedTimer timer;
+        if (stats.deferred) {
+            timer.start();
+            context->Load(objects.at(i), pickMode(type, snap));
+        }
+        context->Activate(objects.at(i), pickMode(type, snap));
         if (snap == SnapKind::Auto) {
             context->Activate(objects.at(i), extremaMode);
-            context->Activate(objects.at(i), mode(TopAbs_EDGE));
+            context->Activate(objects.at(i), pickMode(TopAbs_EDGE));
         }
         active.setBit(i);
+        if (stats.deferred) {
+            ++stats.activations;
+            stats.activationNs += timer.nsecsElapsed();
+        }
     }
 
     void preparePick(const Document& doc, int x, int y, TopAbs_ShapeEnum type, bool measuring) {
-        if (!large && !measuring) return;
+        if (!stats.deferred && !measuring) return;
         if (measuring && !visibility) {
             visibility = new MeasurementVisibility(context->MainSelector(), view, objects.size());
             for (int i = 0; i < objects.size(); ++i)
@@ -322,20 +249,24 @@ struct Viewport::Scene {
         view->ConvertWithProj(x, y, px, py, pz, dx, dy, dz);
         const gp_Lin ray(gp_Pnt(px, py, pz), gp_Dir(dx, dy, dz));
         const double margin = std::abs(view->Convert(2 * context->PixelTolerance() + 4));
-        for (int i = 0; i < objects.size(); ++i) {
+        const auto needsIndex = [&](int i) {
+            return !active.testBit(i) || (measuring && !visibility->indexed(i));
+        };
+        const auto needed = [&](int i) { return !stats.firstPickNs || needsIndex(i); };
+        pickIndex.query(doc, ray, margin, needed, [&](int i, Bnd_Box box) {
             const auto& obj = objects.at(i);
-            if (!obj || (active.testBit(i) && (!measuring || visibility->indexed(i)))) continue;
-            const auto& b = doc.nodes.at(i).bounds;
-            Bnd_Box box;
-            box.Update(b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]);
-            box.Enlarge(margin);
-            if (box.IsOut(ray) || !context->IsDisplayed(obj)) continue;
+            if (!context->IsDisplayed(obj) || (measuring && obj->IsTransparent())) return;
+            if (!stats.firstPickNs) ++stats.firstCandidates;
+            if (!needsIndex(i)) return;
             if (measuring) {
-                if (obj->IsTransparent()) continue;
+                // Invalid import bounds bypass ray culling. Use the already
+                // displayed presentation for the separate depth selector.
+                if (box.IsVoid()) obj->BoundingBox(box);
+                if (box.IsVoid()) box.SetWhole();
                 visibility->add(i, obj->Shape(), box);
             }
             activate(i, type);
-        }
+        });
     }
 
     Pick pick(const Handle(SelectMgr_EntityOwner)& owner, quint64 generation) const {
@@ -456,12 +387,19 @@ void Viewport::shutdown() {
     document_.reset();
 }
 bool Viewport::ready() const { return scene_ && !scene_->context.IsNull(); }
+Viewport::Stats Viewport::stats() const { return ready() ? scene_->stats : Stats{}; }
 void Viewport::schedule(bool resized) {
     resized_ |= resized;
     if (stopped_) return;
     // Merge high-rate input at the latest camera position. Count the time
     // spent drawing towards the interval, rather than adding it afterwards.
-    const int delay = navigating_ && lastFrame_.isValid()
+    bool pace = navigating_;
+#ifdef Q_OS_WIN
+    // WGL swaps do not throttle the event loop. Coalesce high-rate mouse
+    // drags on small models too, without reducing their edge detail.
+    pace = pace || drag_ == Drag::Rotate || drag_ == Drag::Pan;
+#endif
+    const int delay = pace && lastFrame_.isValid()
         ? int(std::max<qint64>(0, 16 - lastFrame_.elapsed())) : 0;
     if (!redraw_.isActive() || delay < redraw_.remainingTime()) redraw_.start(delay);
 }
@@ -493,11 +431,9 @@ void Viewport::render() {
     if (stopped_ || !isVisible() || size().isEmpty() || !internalWinId()) return;
     try {
         if (bound_ != internalWinId()) unbind();
-#ifdef Q_OS_WIN
-        // A restored or DPI-changing HWND may temporarily have no client area.
-        // WNT_Window::Ratio divides by the client height during a resize.
+        // A screen change or restore can temporarily detach the drawable.
+        // Keep the resize pending until the native surface has a pixel grid.
         if (window()->isMinimized() || backingSize(internalWinId()).isEmpty()) return;
-#endif
         bool fresh = !scene_;
         if (fresh) {
             auto surface = wrapView(internalWinId());
@@ -507,14 +443,17 @@ void Viewport::render() {
             scene_->init(surface);
         }
         if (fresh || resized_) {
-            resized_ = false;
             scene_->view->MustBeResized();
-            if (!fresh && autoFit_) fit();
             const auto map = pixelMap();
-            if (!map.valid()) return;
+            if (!map.valid()) {
+                if (fresh) unbind();
+                return;
+            }
+            resized_ = false;
+            if (!fresh && autoFit_) fit();
             scene_->view->ChangeRenderingParams().Resolution =
                 qRound(96. * map.pixelWidth / map.logicalWidth);
-            scene_->context->SetPixelTolerance(qRound(5. * map.pixelWidth / map.logicalWidth));
+            scene_->context->SetPixelTolerance(pickTolerance(map));
         }
         if (fresh && document_ && !setDocument(document_)) {
             unbind();
@@ -525,7 +464,10 @@ void Viewport::render() {
         scene_->detail(navigating_, edges_);
         const auto next = updateGizmo(false);
         scene_->updateOverlay(pickType_);
+        QElapsedTimer draw;
+        if (scene_->stats.objects && !scene_->stats.firstDrawNs) draw.start();
         scene_->view->Redraw();
+        if (draw.isValid()) scene_->stats.firstDrawNs = draw.nsecsElapsed();
         layout_ = next;
         if (inside_ && drag_==Drag::None)
             setAxisHover(layout_.contains(hoverPosition_),layout_.hit(hoverPosition_));
@@ -555,16 +497,35 @@ bool Viewport::setDocument(DocumentPtr doc) {
     QVector<Object> next(doc->nodes.size());
     QHash<const SelectMgr_SelectableObject*, int> indices;
     const bool large = doc->displayFaceCount >= 10000 || doc->displayTriangleCount >= 500000;
-    Lines boundaries{new Prs3d_LineAspect(rgb(.12,.19,.25), Aspect_TOL_SOLID, 1.)};
-    QBitArray active(doc->nodes.size(), !large);
+    Stats stats;
+    stats.objects = static_cast<int>(std::count_if(doc->nodes.cbegin(), doc->nodes.cend(),
+        [](const Occurrence& item) { return !item.shape.IsNull(); }));
+    // Many small parts can be cheap to draw but costly to register for
+    // selection. Leave the navigation detail policy tied to geometry cost.
+    stats.deferred = large || stats.objects >= PickIndex::leafThreshold;
+    PickIndex pickIndex;
+    BoundaryLines boundaries;
+    QBitArray active(doc->nodes.size(), !stats.deferred);
     constexpr auto type = TopAbs_SHAPE;
     try {
+        QElapsedTimer phase;
+        if (stats.objects >= PickIndex::leafThreshold) {
+            phase.start();
+            pickIndex = PickIndex(*doc);
+            stats.indexNs = phase.nsecsElapsed();
+            stats.indexed = pickIndex.indexed();
+        }
+        indices.reserve(stats.objects);
         for (int i = 0; i < doc->nodes.size(); ++i) {
             const auto& item = doc->nodes[i];
             if (item.shape.IsNull()) continue;
             auto& obj = next[i];
-            obj = presentation(item, boundaries, doc->meshOnly());
-            ctx->Display(obj, AIS_Shaded, large ? -1 : mode(type), false);
+            phase.start();
+            obj = makePresentation(item, boundaries, doc->meshOnly());
+            const auto presentationNs = phase.nsecsElapsed();
+            ctx->Display(obj, AIS_Shaded, stats.deferred ? -1 : pickMode(type), false);
+            stats.displayNs += phase.nsecsElapsed() - presentationNs;
+            stats.presentationNs += presentationNs;
             indices.insert(obj.get(), i);
         }
         if (indices.isEmpty()) throw std::runtime_error("no displayable entries");
@@ -609,6 +570,8 @@ bool Viewport::setDocument(DocumentPtr doc) {
     scene_->objects.swap(next);
     scene_->indices.swap(indices);
     scene_->active.swap(active);
+    scene_->pickIndex = std::move(pickIndex);
+    scene_->stats = stats;
     scene_->boundaries.swap(boundaries);
     scene_->large = large;
     scene_->updatePartSize();
@@ -644,10 +607,7 @@ void Viewport::setOrientation(Orientation orientation) {
 }
 
 void Viewport::applyCamera(const CameraFrame& pose) {
-    const auto [eye, up] = pose;
-    const auto& cam = scene_->view->Camera();
-    cam->SetDirection(gp_Dir(-eye[0], -eye[1], -eye[2]));
-    cam->SetUp(gp_Dir(up[0], up[1], up[2]));
+    orientCamera(*scene_->view->Camera(), pose);
 }
 void Viewport::fit() {
     if (!ready()) return;
@@ -699,7 +659,7 @@ void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
         if (!obj || !scene_->active.testBit(i)) continue;
         ctx->Deactivate(obj);
         scene_->active.clearBit(i);
-        if (!scene_->large) scene_->activate(i, type);
+        if (!scene_->stats.deferred) scene_->activate(i, type);
     }
 }
 void Viewport::clearSelection() {
@@ -903,8 +863,8 @@ void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparen
             scene_->active.clearBit(i);
             ctx->Erase(obj, false);
         } else if (!hidden.contains(i) && !ctx->IsDisplayed(obj)) {
-            ctx->Display(obj, AIS_Shaded, scene_->large ? -1 : mode(pickType_, scene_->snap), false);
-            if (!scene_->large) scene_->activate(i,pickType_);
+            ctx->Display(obj, AIS_Shaded, scene_->stats.deferred ? -1 : pickMode(pickType_, scene_->snap), false);
+            if (!scene_->stats.deferred) scene_->activate(i,pickType_);
         }
         if (transparent.contains(i) && !obj->IsTransparent()) ctx->SetTransparency(obj, .65, false);
         else if (!transparent.contains(i) && obj->IsTransparent()) ctx->UnsetTransparency(obj, false);
@@ -922,8 +882,9 @@ void Viewport::focusNodes(const QSet<int>& nodes) {
     Bnd_Box box;
     for (int i : nodes) {
         if (!isDisplayed(i)) continue;
-        const auto& b = document_->nodes.at(i).bounds;
-        box.Update(b.min[0],b.min[1],b.min[2],b.max[0],b.max[1],b.max[2]);
+        auto bounds = PickIndex::bounds(document_->nodes.at(i).bounds);
+        if (bounds.IsVoid()) scene_->objects.at(i)->BoundingBox(bounds);
+        if (!bounds.IsVoid() && !bounds.IsOpen()) box.Add(bounds);
     }
     if (box.IsVoid()) return;
     if (measuring_) clearHover();
@@ -1018,11 +979,14 @@ void Viewport::detect(QPointF p) {
     if (clipped() || !document_) return;
     auto [x,y] = pixelMap().toPixel(p.x(), p.y());
     if (x < 0) return;
+    QElapsedTimer timer;
+    if (!scene_->stats.firstPickNs) timer.start();
     const auto& ctx = scene_->context;
     auto previous = ctx->DetectedOwner();
     scene_->preparePick(*document_, x, y, pickType_, measuring_);
     if (measuring_) scene_->visibility->moveTo(ctx, x, y, scene_->snap, scene_->faceUse);
     else ctx->MoveTo(x, y, scene_->view, false);
+    if (timer.isValid()) scene_->stats.firstPickNs = timer.nsecsElapsed();
     if (previous != ctx->DetectedOwner() || (isGuide(scene_->snap) && ctx->HasDetected())) {
         if (scene_->detectedInputShape()) ctx->MainPrsMgr()->ClearImmediateDraw();
         schedule();
@@ -1142,7 +1106,7 @@ void Viewport::endNavigation() {
     if (std::exchange(navigating_, false)) schedule();
 }
 void Viewport::mousePressEvent(QMouseEvent* e) {
-    if (!ready() || gestureActive()) return;
+    if (!ready() || !pixelMap().valid() || gestureActive()) return;
     // A rapid second press may arrive before the queued camera redraw.
     // Resolve it against a displayed frame, never the old front endpoint.
     if (layout_.contains(e->position()) && layout_!=gizmoLayout(camera(),size())) {
@@ -1211,11 +1175,12 @@ void Viewport::mouseMoveEvent(QMouseEvent* e) {
         setCursor(Qt::ClosedHandCursor);
     }
     if (drag_ == Drag::None) {
-        if (!scene_->large) detect(pos);
+        if (!scene_->stats.deferred) detect(pos);
         else if (!clipped() && !hoverTimer_.isActive()) hoverTimer_.start(28, this);
     } else if (drag_ == Drag::Rotate) {
-        beginNavigation();
         auto [x,y] = pixelMap().toPixel(pos.x(),pos.y());
+        if (x < 0) return;
+        beginNavigation();
         autoFit_ = false;
         scene_->view->Rotation(x,y);
         schedule();
@@ -1256,7 +1221,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* e) {
         emit selectionMenuRequested(e->globalPosition().toPoint());
         return;
     }
-    if (!ready() || clipped() || drag != Drag::Click || e->button() != Qt::LeftButton ||
+    if (!ready() || clipped() || drag != Drag::Click || e->button() != Qt::LeftButton || !pixelMap().valid() ||
         (e->position() - start_).manhattanLength() >= QApplication::startDragDistance()) return;
     if (layout_.contains(e->position())) return;
     detect(e->position());
@@ -1283,6 +1248,7 @@ void Viewport::zoomAt(QPointF position, double factor) {
     if (measuring_) clearHover();
     const auto& view = scene_->view;
     auto [x,y] = pixelMap().toPixel(position.x(), position.y());
+    if (x < 0) return;
     const auto& cam = view->Camera();
     auto world = [&] {
         double a, b, c;

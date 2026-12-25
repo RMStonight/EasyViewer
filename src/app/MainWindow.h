@@ -20,6 +20,7 @@ public:
                         std::shared_ptr<StepCache> cache = {});
     ~MainWindow() override;
     Viewport* viewport() const { return viewport_; }
+    qint64 treeSetupNs() const { return treeSetupNs_; }
     void openFiles(const QStringList& paths);
     void openFile(const QString& path) { openFiles({path}); }
     void replaceFile(const QString& path);
@@ -54,7 +55,7 @@ private:
     QLabel *info_, *selection_;
     QAction *glb_, *screenshot_, *reload_, *changeXtUnit_;
     QAction* stepStats_;
-    qint64 submitNs_ = 0, firstFrameNs_ = 0;
+    qint64 submitNs_ = 0, firstFrameNs_ = 0, treeSetupNs_ = 0;
     void showStepStats();
     QProgressBar* progress_;
     QPushButton *cancel_, *warnings_, *failures_, *xtUnitButton_;

@@ -50,8 +50,26 @@ add_custom_target(run_win11
     DEPENDS EasyViewer VERBATIM USES_TERMINAL)
 
 if(BUILD_TESTING)
+    # Test the same Windows path, encoding and DPI settings as EasyViewer.
+    get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+        if(target MATCHES "^rcv_")
+            get_target_property(kind "${target}" TYPE)
+            if(kind STREQUAL "EXECUTABLE")
+                target_sources("${target}" PRIVATE "${PROJECT_SOURCE_DIR}/resources/windows/EasyViewer.manifest")
+            endif()
+        endif()
+    endforeach()
+    if(NOT DEFINED ENV{QT_QPA_FONTDIR} AND IS_DIRECTORY "$ENV{SystemRoot}/Fonts")
+        file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" system_fonts)
+        set_property(TEST document_transactions measure_panel APPEND PROPERTY ENVIRONMENT
+            "QT_QPA_FONTDIR=${system_fonts}")
+    endif()
     get_property(suite DIRECTORY PROPERTY TESTS)
+    # QtTest otherwise routes diagnostics to the debugger when CTest pipes
+    # the output on Windows. Preserve each assertion in the test log.
     set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
+        "QT_FORCE_STDERR_LOGGING=1"
         "CSF_OCCTResourcePath=${occ_data}" "CSF_ShadersDirectory=${occ_data}/Shaders"
         "CSF_STEPDefaults=${occ_data}/XSTEPResource" "CSF_IGESDefaults=${occ_data}/XSTEPResource"
         "CSF_XSMessage=${occ_data}/XSMessage" "CSF_SHMessage=${occ_data}/SHMessage"

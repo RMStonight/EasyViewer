@@ -72,10 +72,11 @@ int ImportPolicy::threadLimit(StepOperation operation, int faces, int cpus, int 
     if (faces < 64 || stopRequested() || warning_) return 1;
     // After a pause ramp back up over eligible calls, never by interrupting
     // or resizing an in-flight kernel operation.
-    if (throttle_.exchange(false)) recoveryBatches_ = 2;
-    if (recoveryBatches_) {
-        ceiling = std::min(ceiling, recoveryBatches_ == 2 ? 1 : 2);
-        --recoveryBatches_;
+    if (throttle_.exchange(false)) recoveryLimit_ = 1;
+    if (recoveryLimit_) {
+        ceiling = std::min(ceiling, recoveryLimit_);
+        if (cpus > 1 && recoveryLimit_ < cpus - 1) ++recoveryLimit_;
+        else recoveryLimit_ = 0;
     }
     return stepThreadBudget(faces, stepBatchEstimate(operation, faces, bytesPerFace_),
                             room(), cpus, ceiling);

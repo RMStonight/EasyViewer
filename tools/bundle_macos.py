@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从本机 Homebrew Release 构建制作一份全新的 arm64 内测包。"""
+"""从本机 Homebrew Release 构建制作自包含的 arm64 本机签名包。"""
 
 import argparse
 import hashlib
@@ -36,9 +36,10 @@ def deploy(app, qt, occt):
     proc = subprocess.run([tool, app.name, *DEPLOY_ARGS], cwd=app.parent, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = f"macdeployqt {app.name} {' '.join(DEPLOY_ARGS)}\n" + proc.stdout
-    clean = log.replace(str(app.parent), "<stage>").replace(str(Path.home()), "<home>")
-    (app.parent / "macdeployqt.log").write_text(clean, encoding="utf-8")
+    clean = (log.replace(str(app.parent), "<stage>").replace(str(ROOT), "<project>")
+             .replace(str(Path.home()), "<home>"))
     if proc.returncode or re.search(r"^ERROR:", log, re.M):
+        (app.parent / "macdeployqt.log").write_text(clean, encoding="utf-8")
         raise RuntimeError("macdeployqt 部署失败，请检查暂存目录内的 macdeployqt.log")
     # 以真实拷贝来源建立清单。不能将未知库静默归到 Qt。
     origins = {}
@@ -76,6 +77,8 @@ def relocate(app, qt, occt, origins):
                 source = origins.get(path.name)
                 if not source or not source.is_relative_to(qt.parents[1]):
                     raise ValueError(f"无法核实来源 {path.name}")
+                if path.name.startswith("libTK") and source.parent != occt / "lib":
+                    raise ValueError(f"OCCT 与构建时选用的原版 SDK 不一致 {path.name}")
                 package = source.parents[1]
             else:
                 if not (qt / "lib" / path.relative_to(frameworks)).is_file():
@@ -125,12 +128,10 @@ def sign(app, objects):
 
 def notices(dest, packages, cache):
     rows = [
-        f"# {EXE} 本机内测依赖",
+        f"# {EXE} macOS 第三方组件",
         "",
-        "仅限本机内部测试。所有组件使用动态链接或动态加载，本次仅调整安装路径和签名，"
-        "未修改第三方源码。许可标识取自 Homebrew 随附的组件清单，不能替代逐模块审阅。",
-        "发行责任人待指定。外发前需复核许可证、通知、例外条款、库替换与相应源代码等义务。"
-        "Qt 的模块及插件授权、缺失的许可证文本和分发许可均待确认。",
+        "本应用动态链接或加载以下组件，使用原版 OCCT。打包时调整动态库路径并进行本机签名，"
+        "未修改第三方源码。许可标识来自 Homebrew 的组件清单，具体条款见各组件的许可文件。",
         "",
         "dependencies.json 记录组件来源、模块与库路径，licenses 仅收集实际取得的文件。"
         "包内附带 OCCT 运行资源，PNG 编解码由 QtGui 提供。",
@@ -153,6 +154,19 @@ def notices(dest, packages, cache):
                 (dest / rel.parent).mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest / rel)
                 licenses.append(str(rel))
+        # Homebrew's Qt bottle omits the top-level license texts. Only use
+        # the reviewed copy for the exact component version being deployed.
+        extra = ROOT / "release/licenses" / name / prefix.name
+        if name == "qtbase" and extra.is_dir():
+            for filename in ("LGPL-3.0.txt", "GPL-3.0.txt"):
+                source = extra / filename
+                rel = Path("licenses") / name / filename
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError(f"随附的 Qt 许可文件缺失或异常 {filename}")
+                if str(rel) not in licenses:
+                    (dest / rel.parent).mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, dest / rel)
+                    licenses.append(str(rel))
         label = data.get("licenseConcluded", "NOASSERTION")
         entries.append(dict(name=name, version=prefix.name, source=data["downloadLocation"],
                             declared_by_homebrew=label, license_files=licenses, binaries=files))
@@ -183,6 +197,8 @@ def bundle(build, dest, documents):
         raise ValueError("请使用单独配置的 Release 构建目录")
     qt = Path(cache["Qt6_DIR"]).resolve(strict=True).parents[2]
     occt = Path(cache["OpenCASCADE_DIR"]).resolve(strict=True).parents[2]
+    if (occt / ".easyviewer-sdk").exists():
+        raise ValueError("请使用原版 OCCT 重新构建")
     if qt.parent.name != "qtbase" or occt.parent.name != "opencascade" or qt.parents[1] != occt.parents[1]:
         raise ValueError("仅支持同一 Homebrew 安装中的 qtbase 和 opencascade")
     dest.mkdir(parents=True, exist_ok=False)
@@ -201,7 +217,7 @@ def bundle(build, dest, documents):
     sums = [f"{checksum(p)}  {p.relative_to(dest)}\n"
             for p in sorted(dest.rglob("*")) if p.is_file() and not p.is_symlink()]
     (dest / "SHA256SUMS").write_text("".join(sums))
-    print(f"本机 ad hoc 内测包 {app.name}，{report['count']} 个 arm64 Mach-O，"
+    print(f"本机 ad hoc 签名包 {app.name}，{report['count']} 个 arm64 Mach-O，"
           f"依赖最低系统 {report['linked_minimum']}，深度签名校验通过。")
     print(f"{len(packages)} 个组件，未取得许可证文本的组件 {', '.join(missing) or '无'}。"
           "未做正式签名、公证、分发审批或第二台 Mac 验证。")

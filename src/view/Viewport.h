@@ -18,6 +18,15 @@ using Pick = Entity;
 class Viewport final : public QWidget {
     Q_OBJECT
 public:
+    // Per successful scene submission. Interaction counters belong to the
+    // view, not the immutable (and potentially shared) source document.
+    struct Stats {
+        int objects = 0, indexed = 0, activations = 0, firstCandidates = 0;
+        bool deferred = false;
+        qint64 presentationNs = 0, displayNs = 0, indexNs = 0, firstDrawNs = 0;
+        qint64 activationNs = 0, firstPickNs = 0;
+    };
+    Stats stats() const;
     explicit Viewport(QWidget* parent = nullptr);
     ~Viewport() override;
     void shutdown();

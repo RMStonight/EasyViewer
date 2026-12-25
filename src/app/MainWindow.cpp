@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include "app/MainWindow.h"
 #include "core/LocalPath.h"
 #include "cad/Demo.h"
@@ -469,7 +470,11 @@ void MainWindow::showStepStats() {
     if (t.preflightNs) rows << tr("内存预检 %1 ms").arg(ms(t.preflightNs));
     if (!step) {
         rows << tr("源单位 %1").arg(doc->sourceUnit);
-        if (t.readNs) rows << tr("读取及还原几何 %1 ms").arg(ms(t.readNs));
+        if (t.readNs) {
+            rows << tr("读取及还原几何 %1 ms").arg(ms(t.readNs))
+                 << tr("独立定义 %1　实例 %2　并发峰值 %3")
+                         .arg(t.xt.definitions).arg(t.xt.instances).arg(t.xt.peakWorkers);
+        }
     } else if (!t.diskHit && !t.reused) {
         rows << tr("读取及检查 %1 ms　转换 %2 ms").arg(ms(t.readNs),ms(t.transferNs))
              << tr("装配和拓扑 %1 ms　网格 %2 ms").arg(ms(t.extractNs),ms(t.meshNs))
@@ -484,8 +489,15 @@ void MainWindow::showStepStats() {
     if (t.limitedTransfer)
         rows << tr("转换时出现内存压力，已限制内存增量并下调后续并行度。");
     report.setInformativeText(rows.join('\n'));
+    const auto limits = [](const QMap<int,int>& counts) {
+        QStringList labels;
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+            labels << tr("%1 线程 × %2").arg(it.key()).arg(it.value());
+        return labels.isEmpty() ? tr("无批次") : labels.join("，");
+    };
+    QStringList details;
     if (step && !t.diskHit && !t.reused) {
-        QStringList details{
+        details = QStringList{
             tr("以下为各阶段的子项，单位为毫秒。"),
             tr("初读 %1　隔离 %2　重读 %3　记录与单位 %4").arg(ms(t.parseNs),ms(t.isolateNs),ms(t.reparseNs),ms(t.validationNs)),
             tr("内核转换 %1　追溯来源 %2　释放会话 %3").arg(ms(t.convertNs),ms(t.bindNs),ms(t.releaseNs)),
@@ -493,18 +505,77 @@ void MainWindow::showStepStats() {
             tr("测量权限 %1　源文件复核 %2").arg(ms(t.permissionNs),ms(t.verifyNs)),
             tr("进程 CPU 用时（含并行线程）"),
             tr("读取 %1　转换 %2　装配含网格 %3").arg(ms(t.readCpuNs),ms(t.transferCpuNs),ms(t.prepareCpuNs)),
-            tr("网格批次　单线程 %1　双线程 %2　四线程 %3").arg(t.serialBatches).arg(t.dualBatches).arg(t.quadBatches),
+            tr("各批次的线程上限及批次数"),
+            tr("拓扑　%1").arg(limits(t.checkLimits)),
+            tr("网格　%1").arg(limits(t.meshLimits)),
             tr("准备显示耗时最长的零件定义（按处理顺序编号）")};
         for (const auto& d : t.slowest)
             details << tr("#%1　%2 面　总计 %3　拓扑 %4　网格 %5")
                 .arg(d.ordinal).arg(d.faces).arg(ms(d.totalNs),ms(d.checkNs),ms(d.meshNs));
+        if (t.convertPeakBytes && t.convertRssPeakBytes) {
+            const auto mib = [](quint64 bytes){ return QString::number(bytes / 1048576., 'f', 1); };
+#ifdef Q_OS_WIN
+            details << tr("内核转换前后私有提交 %1 → %2 MiB").arg(mib(t.preTransferFootprintBytes),mib(t.convertFootprintBytes))
+                    << tr("截至转换完成的进程峰值　提交量 %1 MiB　工作集 %2 MiB")
+#else
+            details << tr("内核转换前后进程占用 %1 → %2 MiB").arg(mib(t.preTransferFootprintBytes),mib(t.convertFootprintBytes))
+                    << tr("截至转换完成的进程峰值　物理占用 %1 MiB　RSS %2 MiB")
+#endif
+                           .arg(mib(t.convertPeakBytes),mib(t.convertRssPeakBytes));
+        }
+#ifdef Q_OS_WIN
+        if (!t.kernel.isEmpty()) {
+            const auto k = [&](const char* name) { return t.kernel.value(QString::fromLatin1(name)); };
+            details << tr("OCCT 转换明细（毫秒，父项包含子项）")
+                    << tr("曲线补建 %1　投影 %2 次　投影网格 %3").arg(ms(k("addPCurveNs"))).arg(k("projectCalls")).arg(ms(k("gridNs")))
+                    << tr("投影优化 %1 次　回退 %2 次　候选搜索 %3")
+                           .arg(k("projectionCalls")).arg(k("projectionFallbacks")).arg(ms(k("projectionSearchNs")))
+                    << tr("拓扑副本　实际创建 %1　避免创建 %2　回退 %3")
+                           .arg(k("emptyCopies")).arg(k("avoidedCopies")).arg(k("lazyCopyFallbacks"))
+                    << tr("自交处理 %1　单边 %2　相邻 %3　非相邻 %4").arg(ms(k("selfNs")),ms(k("singleNs")),ms(k("adjacentNs")),ms(k("nonAdjacentNs")))
+                    << tr("分组排除 %1 对　送入线段求交 %2 对").arg(k("intersectionSkippedPairs")).arg(k("intersectionCandidates"))
+                    << tr("拓扑替换 %1　同参数检查 %2　面方向 %3").arg(ms(k("applyNs")),ms(k("sameParameterNs")),ms(k("orientationNs")));
+        }
+#endif
         if (t.preflightNs) {
             constexpr auto MiB = 1024 * 1024;
+#ifdef Q_OS_WIN
+            if (t.beforeRelease && t.afterRelease)
+                details << tr("读取会话释放前后私有提交 %1 → %2 MiB").arg(t.beforeRelease / MiB).arg(t.afterRelease / MiB);
+#else
             details << tr("读取会话释放前后进程占用 %1 → %2 MiB").arg(t.beforeRelease / MiB).arg(t.afterRelease / MiB);
+#endif
             if (t.minRoom) details << tr("网格批次结束时的最小内存余量 %1 MiB").arg(t.minRoom / MiB);
         }
-        report.setDetailedText(details.join('\n'));
+    } else if (!step && !t.diskHit && !t.reused) {
+        const auto& x = t.xt;
+        details << tr("各阶段实际经过时间（毫秒）")
+                << tr("文件读取 %1　文本解码 %2　索引及任务规划 %3").arg(ms(x.ioNs),ms(x.decodeNs),ms(x.indexNs))
+                << tr("并行重建及合并 %1　装配 %2（其中范围 %3）").arg(ms(x.buildNs),ms(x.assemblyNs),ms(x.boundsNs))
+                << tr("共 %1 批，最后一批派发后等待 %2").arg(x.tasks).arg(ms(x.tailNs))
+                << tr("动态上限及采样次数　%1").arg(limits(x.limits))
+                << tr("工作线程累计时间（毫秒），两种统计口径有重叠")
+                << tr("首轮 %1　重试 %2").arg(ms(x.firstNs),ms(x.retryNs))
+                << tr("边界与曲面 %1　校验与授权 %2　网格 %3").arg(ms(x.boundaryNs),ms(x.validationNs),ms(x.meshNs))
+                << tr("重试 %1 面，其中 %2 面得到网格（含预览）").arg(x.retries).arg(x.recovered)
+                << tr("精确 %1　近似 %2（含解析支撑 %3）　缺失 %4").arg(x.exact).arg(x.approximate).arg(x.supports).arg(x.omitted)
+                << tr("定义累计耗时第 95 百分位 %1 ms，以下按累计耗时排序").arg(ms(x.p95Ns));
+        for (const auto& d : x.slowest)
+            details << tr("定义 %1　%2 ms　%3 面　%4 环　%5 次边引用　%6 过渡面　%7 重试")
+                       .arg(d.ordinal).arg(ms(d.totalNs)).arg(d.faces).arg(d.loops).arg(d.fins).arg(d.blends).arg(d.retries);
     }
+    const auto v = viewport_->stats();
+    details << tr("本次窗口显示与交互（毫秒）")
+            << tr("模型树初始化 %1　显示对象 %2 个").arg(ms(treeSetupNs_)).arg(v.objects)
+            << tr("创建及样式 %1　提交 %2　空间索引 %3").arg(ms(v.presentationNs),ms(v.displayNs),ms(v.indexNs))
+            << tr("首次绘制 %1　空间索引叶数 %2").arg(ms(v.firstDrawNs)).arg(v.indexed);
+    if (v.deferred) {
+        details << tr("按需激活 %1 次　累计 %2").arg(v.activations).arg(ms(v.activationNs));
+        if (v.firstPickNs) details << tr("首次拾取候选 %1 个").arg(v.firstCandidates);
+    }
+    details << (v.firstPickNs ? tr("首次拾取检测 %1").arg(ms(v.firstPickNs)) : tr("尚未拾取"))
+            << (measure_->firstExactNs() ? tr("首次成功精测计算 %1").arg(ms(measure_->firstExactNs())) : tr("尚未完成精测"));
+    report.setDetailedText(details.join('\n'));
     report.exec();
 }
 
@@ -660,7 +731,10 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
         : doc->recovery ? tr("仅可精确测量已核验的原始几何。恢复片体仅供预览。按 M 开关测量工具栏。")
         : !doc->complete ? tr("局部精确测量。世界包围盒可选完整零件，或切换「显示估算」。")
         : doc->meshOnly() ? tr("网格仅支持近似包围盒。") : tr("打开或关闭顶部测量工具栏  M"));
+    QElapsedTimer treeTimer;
+    treeTimer.start();
     assembly_->setDocument(doc);
+    treeSetupNs_ = treeTimer.nsecsElapsed();
     if (doc->generation && !assemblyDock_->isVisible()) {
         assemblyDock_->show();
         resizeDocks({assemblyDock_},{250},Qt::Horizontal);

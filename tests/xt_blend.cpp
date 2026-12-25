@@ -1,4 +1,5 @@
 #include "cad/XtBlend.h"
+#include "cad/XtGeometry.h"
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -56,6 +57,46 @@ void quarterCylinder() {
     rejects([&] { patch(ball,sides,caps); });
 }
 
+void sweepRetry() {
+    // Split one straight generatrix in two. The five-edge strip needs the
+    // second pass to project the whole loop onto a pipe around the spine.
+    using namespace rcv::xt;
+    Nodes nodes;
+    nodes[1] = {14,{0,0,0,0,0,2,0,3,'+'}};
+    nodes[2] = {15,{0,0,10,1,0}};
+    nodes[3] = {56,{0,0,0,0,0,0,'+','R',4,5,6,2,2}};
+    nodes[4] = {50,{0,0,0,0,0,0,'+',0,0,0,1,0,0,0,1,0}};
+    nodes[5] = {50,{0,0,0,0,0,0,'+',0,0,0,0,1,0,1,0,0}};
+    nodes[6] = {38,{0,0,0,0,0,0,'+',4,5,7}};
+    nodes[7] = {40,{0,0,3,0,0,0,0,2,2,-1,2,2,3,2,2,7}};
+    const gp_Pnt points[] = {{2,0,0},{2,0,3},{2,0,6},{0,2,6},{0,2,0}};
+    for (int i = 0; i < 5; ++i) {
+        const auto& p = points[i];
+        const double sign = i == 3 ? '-' : '+';
+        nodes[10+i] = {17,{0,2,10.+(i+1)%5,10.+(i+4)%5,20.+i,0,40.+i,0,0,sign}};
+        nodes[20+i] = {18,{0,0,0,0,0,30.+i,0}};
+        nodes[30+i] = {29,{0,0,0,0,0,p.X(),p.Y(),p.Z()}};
+        nodes[40+i] = {16,{0,0,0,0,0,0,50.+i}};
+    }
+    nodes[50] = {31,{0,0,0,0,0,0,'+',2,2,0,0,0,1,-1,0,0,2}};
+    for (int id : {51,52}) nodes[id] = {30,{0,0,0,0,0,0,'+',2,0,0,0,0,1}};
+    nodes[53] = {31,{0,0,0,0,0,0,'+',2,2,6,0,0,1,-1,0,0,2}};
+    nodes[54] = {30,{0,0,0,0,0,0,'+',0,2,6,0,0,-1}};
+    const std::function<bool()> cancel;
+    const Geometry geometry(nodes,1.,cancel);
+    const auto strip = geometry.build({1},{});
+    if (strip.stats.retries != 1 || strip.stats.recovered != 1 || strip.surfaces != 1 ||
+        strip.approximate != 1 || strip.omitted || !strip.triangles)
+        throw std::runtime_error("sweep retry did not restore the preview");
+    const auto face = TopExp_Explorer(strip.shape,TopAbs_FACE).Current();
+    if (strip.original.Contains(face)) throw std::runtime_error("preview strip became measurable");
+    verify(TopoDS::Face(face),6.*std::numbers::pi);
+    nodes[3].values[11] = nodes[3].values[12] = 1.8;
+    const auto invalid = geometry.build({1},{});
+    if (invalid.stats.retries != 1 || invalid.stats.recovered || invalid.surfaces || invalid.omitted != 1)
+        throw std::runtime_error("sweep retry accepted an off-radius strip");
+}
+
 void obliqueEnd() {
     Handle(Geom_Plane) a = new Geom_Plane(gp::Origin(),gp::DX());
     Handle(Geom_Plane) b = new Geom_Plane(gp::Origin(),gp::DY());
@@ -91,11 +132,11 @@ void obliqueEnd() {
     for (TopExp_Explorer it(clipped,TopAbs_EDGE);it.More();it.Next()) {
         BRepAdaptor_Curve c(TopoDS::Edge(it.Current()));
         const auto error=[&](double t) { return std::abs(cut.cut(c.Value(t)).first); };
-        const double a=c.FirstParameter(),b=c.LastParameter();
-        if (error(a)>1.e-5 || error(b)>1.e-5) continue;
+        const double first=c.FirstParameter(),last=c.LastParameter();
+        if (error(first)>1.e-5 || error(last)>1.e-5) continue;
         ++checked;
         for (int j=1;j<7;++j)
-            if (error(std::lerp(a,b,j/7.))>.0004) throw std::runtime_error("oblique cut left its plane");
+            if (error(std::lerp(first,last,j/7.))>.0004) throw std::runtime_error("oblique cut left its plane");
     }
     if (!checked) throw std::runtime_error("no verified cut boundary");
     Envelope interrupted(a,b,true,true,2.,[]{return true;});
@@ -221,6 +262,7 @@ void closedFillet() {
 int main() {
     try {
         quarterCylinder();
+        sweepRetry();
         closedFillet();
         obliqueEnd();
         shortRuling();

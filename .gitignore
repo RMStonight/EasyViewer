@@ -7,6 +7,8 @@
 # Local EasyViewer archives and handoff files copied out of build/
 /EasyViewer-*.zip
 /EasyViewer-*.zip.sha256
+/release/EasyViewer-*-Windows-x64*.zip
+/release/EasyViewer-*-Windows-x64*.zip.sha256
 /EasyViewer-*-changes.tsv
 /EasyViewer-*-to-*.patch
 /CMakeUserPresets.json

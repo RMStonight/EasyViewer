@@ -21,13 +21,17 @@
 #include <QTreeWidget>
 #include <QLineEdit>
 #include "view/Viewport.h"
+#include "view/PickIndex.h"
 #include "cad/BodySelection.h"
+#include "cad/Demo.h"
 #include "cad/CurveExtrema.h"
 #include "cad/Construction.h"
 #include "cad/StepImport.h"
 #include "cad/StepCache.h"
 #include "cad/Import.h"
+#ifdef RCV_ENABLE_XT
 #include "xt_sample.h"
+#endif
 #include <QPointer>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -49,7 +53,9 @@
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <utility>
 #include <QApplication>
 #include <QScreen>
@@ -271,7 +277,16 @@ private slots:
         QTRY_VERIFY(panel->active());
         QCOMPARE(v->pickType(), TopAbs_VERTEX);
         QTest::qWait(100);
-        v->fit();
+        v->setOrientation(Orientation::Front);
+        moveTo(v, v->project({0.,30.,20.}).toPoint());
+        QVERIFY(!v->hovered().valid()); // Removed by the asymmetric chamfer.
+        const gp_Pnt notch(7.,30.,20.);
+        moveTo(v, v->project(notch).toPoint());
+        QVERIFY(matches(v->hovered(), notch));
+        QTest::mouseClick(v, Qt::LeftButton, {}, v->project(notch).toPoint());
+        QVERIFY(matches(panel->first(), notch));
+        QVERIFY(panel->escape());
+        v->setOrientation(Orientation::Iso);
         const gp_Pnt corner(40., 30., 20.); // The three visible sides meet here in +XYZ isometric.
         const auto screens = QApplication::screens();
         for (int i=0; i<=screens.size(); ++i) {
@@ -1284,6 +1299,154 @@ private slots:
         QCOMPARE(tree->currentIndex(), right.parent());
         w.close();
     }
+    void pickIndex() {
+        // Compare the spatial broad phase with a full, ordered Bnd_Box scan.
+        // Use flat boxes, degenerate and missing extents, different depths
+        // and rays passing close to the edges of several buckets.
+        Document doc;
+        doc.nodes.append(Occurrence{}); // Group, never a pick candidate.
+        Occurrence leaf;
+        leaf.shape = makeDemo()->nodes.first().shape;
+        for (int z = 0; z < 3; ++z) {
+            for (int y = -7; y <= 7; ++y) {
+                for (int x = -7; x <= 7; ++x) {
+                    leaf.bounds.min = {4.*x, 4.*y, 4.*z};
+                    leaf.bounds.max = {4.*x+2., 4.*y+2., 4.*z + (x % 2 ? 0. : 1.)};
+                    doc.nodes.append(leaf);
+                }
+            }
+        }
+        const int valid = static_cast<int>(doc.nodes.size()) - 1;
+        leaf.bounds = {};
+        doc.nodes.append(leaf);
+        leaf.bounds.min[0] = 1.;
+        doc.nodes.append(leaf);
+        leaf.bounds.min[0] = std::numeric_limits<double>::quiet_NaN();
+        doc.nodes.append(leaf);
+        leaf.bounds.min[0] = -std::numeric_limits<double>::infinity();
+        doc.nodes.append(leaf);
+        const PickIndex tree(doc);
+        QCOMPARE(tree.indexed(), valid);
+        for (const gp_Dir& d : {gp_Dir(0,0,1), gp_Dir(0,-1,0), gp_Dir(1,1,1), gp_Dir(.01,2,-3)}) {
+            for (double margin : {0., .25, 2., 100.}) {
+                for (double offset : {-29., -3., -.25, 0., 2., 23., 90.}) {
+                    gp_Lin ray(gp_Pnt(offset,0.,0.),d);
+                    QVector<int> expected, hits;
+                    for (int i = 1; i < doc.nodes.size(); ++i) {
+                        if (i <= valid) {
+                            const auto& b = doc.nodes[i].bounds;
+                            Bnd_Box box;
+                            box.Update(b.min[0],b.min[1],b.min[2],b.max[0],b.max[1],b.max[2]);
+                            box.Enlarge(margin);
+                            if (box.IsOut(ray)) continue;
+                        }
+                        expected.append(i);
+                    }
+                    int visited = 0;
+                    tree.query(doc, ray, margin, [&](int) { ++visited; return true; },
+                        [&](int i, const Bnd_Box& box) {
+                            QCOMPARE(box.IsVoid(), i > valid);
+                            hits.append(i);
+                        });
+                    QCOMPARE(hits, expected);
+                    if (offset == 90. && margin == 0.) QVERIFY(visited < valid);
+                }
+            }
+        }
+    }
+    void manyLeafPicking() {
+        // Repeated instances of one actual triangulated definition, with a
+        // preview-only occluder whose metadata has no usable display bounds.
+        auto doc = std::make_shared<Document>(*makeDemo());
+        auto sample = doc->nodes.takeFirst();
+        sample.subshapeColors.clear();
+        doc->generation = 1;
+        doc->nodes.append(Occurrence{});
+        const auto& size = sample.bounds.max;
+        const auto add = [&](int x, int y, int z) {
+            auto node = sample;
+            node.parent = 0;
+            node.id = QString::number(doc->nodes.size());
+            const gp_Vec offset(x*size[0]*2., y*size[1]*2., z*size[2]*2.);
+            gp_Trsf move;
+            move.SetTranslation(offset);
+            node.localToParent = node.localToWorld = TopLoc_Location(move);
+            node.shape = node.shape.Moved(node.localToWorld);
+            for (int d = 0; d < 3; ++d) {
+                node.bounds.min[d] += offset.Coord(d+1);
+                node.bounds.max[d] += offset.Coord(d+1);
+                doc->bounds.max[d] = std::max(doc->bounds.max[d], node.bounds.max[d]);
+            }
+            doc->nodes.append(std::move(node));
+            return static_cast<int>(doc->nodes.size()) - 1;
+        };
+        const int side = static_cast<int>(std::ceil(std::sqrt(PickIndex::leafThreshold)));
+        const int middle = side / 2;
+        int rear = -1;
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x) {
+                const auto i = add(x,y,0);
+                if (x == middle && y == middle) rear = i;
+            }
+        const int front = add(middle,middle,1);
+        doc->nodes[front].measurementGeometry = std::make_shared<TopTools_MapOfShape>();
+        doc->nodes[front].bounds = {};
+        Viewport view;
+        view.resize(1000,720);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(view.ready());
+        QVERIFY(view.setDocument(doc));
+        view.setOrientation(Orientation::Front);
+        const auto stats = view.stats();
+        QVERIFY(stats.deferred);
+        QCOMPARE(stats.objects, doc->nodes.size()-1);
+        QCOMPARE(stats.indexed, stats.objects-1);
+        QCOMPARE(stats.activations, 0);
+        const auto& b = doc->nodes[rear].bounds;
+        const gp_Pnt aim(b.min[0]+b.span(0)/2., b.min[1]+b.span(1)/2., b.max[2]);
+        const auto click = [&] {
+            QTest::mouseClick(&view, Qt::LeftButton, {}, view.project(aim).toPoint());
+        };
+        click();
+        QCOMPARE(view.selected().node, front);
+        const auto picked = view.stats();
+        QVERIFY(picked.firstCandidates > 0 && picked.firstCandidates < picked.objects);
+        QVERIFY(picked.activations > 0 && picked.activations < picked.objects);
+        click();
+        QCOMPARE(view.stats().activations, picked.activations);
+        QCOMPARE(view.stats().firstPickNs, picked.firstPickNs);
+        QTRY_VERIFY(view.stats().firstDrawNs > 0);
+        view.selectNodes({0, rear, front, 1});
+        QCOMPARE(view.selectedNodes(), (QSet<int>{rear,front,1}));
+        view.captureMeasurements(true);
+        view.setPickType(TopAbs_FACE);
+        Pick hit;
+        connect(&view, &Viewport::measurementPicked, &view, [&] { hit = view.hovered(); });
+        click();
+        QVERIFY(!hit.valid()); // No measuring the preview or the part behind it.
+        view.applyDisplay({}, {front});
+        click();
+        QCOMPARE(hit.node, rear);
+        QCOMPARE(hit.shape.ShapeType(), TopAbs_FACE);
+        view.applyDisplay({front}, {});
+        click();
+        QCOMPARE(hit.node, rear);
+        view.applyDisplay({}, {});
+        click();
+        QVERIFY(!hit.valid());
+        view.setOrientation(Orientation::Back);
+        click();
+        QCOMPARE(hit.node, rear);
+        view.captureMeasurements(false);
+        QVERIFY(!view.setDocument(std::make_shared<Document>()));
+        QCOMPARE(view.stats().objects, picked.objects);
+        QVERIFY(view.setDocument(makeDemo()));
+        QVERIFY(!view.stats().deferred);
+        QCOMPARE(view.stats().indexed, 0);
+        QCOMPARE(view.stats().activations, 0);
+        QCOMPARE(view.stats().firstPickNs, 0);
+    }
     void largeNavigation() {
         // Exercise the large-scene policy on the original F02 geometry. Only
         // the scheduler's workload estimate changes in this in-memory copy.
@@ -1417,6 +1580,16 @@ private slots:
         QCOMPARE(panel->second().node, high);
         QCOMPARE(panel->result().value, 45.);
         QVERIFY(panel->result().a.Distance(midA) < 1.e-7 && panel->result().b.Distance(midB) < 1.e-7);
+        auto* stats = w.findChild<QAction*>("stepStats");
+        QVERIFY(stats && stats->isEnabled());
+        QString detail;
+        onDialog<QMessageBox>(w,[&](QMessageBox* report) {
+            detail = report->detailedText();
+            report->accept();
+        });
+        stats->trigger();
+        QVERIFY(detail.contains("按需激活") && detail.contains("首次拾取候选"));
+        QVERIFY(detail.contains("首次拾取检测") && detail.contains("首次成功精测计算"));
         QCOMPARE(errors.size(), 0);
         w.close();
     }
@@ -1589,7 +1762,8 @@ private slots:
         QVERIFY(stats->isEnabled());
         bool shown = false;
         onDialog<QMessageBox>(window,[&](QMessageBox* report){
-            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("缓存读取");
+            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("缓存读取")
+                && report->detailedText().contains("模型树初始化") && report->detailedText().contains("空间索引叶数");
             report->accept();
         });
         stats->trigger();
@@ -1671,6 +1845,7 @@ private slots:
         QCOMPARE(persisted->quotaBytes(),cache->quotaBytes());
         dialog->reject();
         QVERIFY(window.viewport()->document()==doc && measure(*doc,MeasureMode::Bounds).ok());
+#ifdef RCV_ENABLE_XT
         const auto xt = dir.filePath("triangle.x_t");
         QFile triangle(xt);
         const auto raw = xtSample();
@@ -1684,7 +1859,8 @@ private slots:
         QVERIFY(window.viewport()->document()->stepTimings.diskHit && stats->isEnabled());
         shown = false;
         onDialog<QMessageBox>(window,[&](QMessageBox* report){
-            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("源单位 m");
+            shown = report->text().contains("本地缓存命中") && report->informativeText().contains("源单位 m")
+                && report->detailedText().contains("首次绘制") && report->detailedText().contains("创建及样式");
             report->accept();
         });
         stats->trigger();
@@ -1718,6 +1894,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(QDir(folder).filePath(models.first())));
         QVERIFY(QFileInfo::exists(xt) && window.viewport()->document()->canMeasure());
         reopened.reject();
+#endif
         QVERIFY(QFileInfo::exists(plate) && QFileInfo::exists(assembly));
     }
     void stepBoundaryPreview() {
@@ -1940,15 +2117,21 @@ private slots:
         auto click = [&](const gp_Pnt& p) { QTest::mouseClick(v, Qt::LeftButton, {}, pos(p)); };
         // Verify the three corners of the hollow symbol, away from the
         // underlying edge. It must keep its screen size as the camera changes.
-        auto checkTriangle = [&](const QImage& frame, const gp_Pnt& p, auto matchColor) {
+        // Hover and picked triangles have different circumradii. Checking
+        // both at an intermediate size drifts by multiple pixels at high DPI.
+        constexpr double hoverRadius = 8., pickedRadius = 10.;
+        auto checkTriangle = [&](const QImage& frame, const gp_Pnt& p, double radius, auto matchColor) {
             const auto center = v->project(p);
-            for (const auto& offset : {QPointF(0,-9), QPointF(-8,5), QPointF(8,5)}) {
+            const double halfWidth = radius * std::sqrt(.75);
+            for (const auto& offset : {QPointF(0, -radius), QPointF(-halfWidth, radius / 2.),
+                                       QPointF(halfWidth, radius / 2.)}) {
                 const auto q = center + offset;
                 const auto [x,y] = v->pixelMap().toPixel(q.x(),q.y());
                 bool found = false;
                 for (int i = x-3; i <= x+3; ++i) for (int j = y-3; j <= y+3; ++j)
                     if (frame.valid(i,j) && matchColor(frame.pixelColor(i,j))) found = true;
-                QVERIFY2(found, qPrintable(QString("missing triangle at %1,%2").arg(x).arg(y)));
+                QVERIFY2(found, qPrintable(QString("missing triangle at %1,%2 (radius %3, DPR %4)")
+                    .arg(x).arg(y).arg(radius).arg(v->devicePixelRatioF())));
             }
         };
         const auto clear = v->captureFrame();
@@ -1986,7 +2169,7 @@ private slots:
         qInfo() << "vertex / midpoint / center span (logical px)" << spans[0] << spans[1] << spans[2];
         QVERIFY(std::ranges::min(spans) >= 12 && std::ranges::max(spans) <= 19);
         QVERIFY(std::ranges::max(spans)-std::ranges::min(spans) <= 4);
-        checkTriangle(preview, a, [](QColor c) { return c.green() > c.red()+80 && c.blue() > c.red()+100; });
+        checkTriangle(preview, a, hoverRadius, [](QColor c) { return c.green() > c.red()+80 && c.blue() > c.red()+100; });
         QCOMPARE(v->captureFrame(), clear);
         click(a);
         QVERIFY(panel->first().isMidpoint() && panel->first().shape.IsSame(hover.shape));
@@ -1998,10 +2181,10 @@ private slots:
         saveFrame(selected, "F01-midpoint-selected");
         const auto blue = [](QColor c) { return c.blue() > c.red()+100; };
         const auto orange = [](QColor c) { return c.red() > c.blue()+100 && c.red() > c.green()+70; };
-        checkTriangle(selected, a, blue);
+        checkTriangle(selected, a, pickedRadius, blue);
         v->setOrientation(Orientation::Iso);
         v->zoom(.75);
-        checkTriangle(v->captureFrame(), a, blue);
+        checkTriangle(v->captureFrame(), a, pickedRadius, blue);
         v->setOrientation(Orientation::Front);
         moveTo(v, pos({20.,33.25,8.}));
         QVERIFY(!v->hovered().isMidpoint()); // Circular rim.
@@ -2021,15 +2204,15 @@ private slots:
         v->setOrientation(Orientation::Front);
         click(a);
         QVERIFY(panel->first().isMidpoint());
-        checkTriangle(v->captureFrame(), a, blue);
+        checkTriangle(v->captureFrame(), a, pickedRadius, blue);
         click(b);
         QVERIFY2(panel->result().ok(), qPrintable(panel->result().error));
         QVERIFY(panel->second().isMidpoint() && panel->result().a.Distance(a) < 1.e-7);
         QCOMPARE(panel->result().value, 60.);
         const auto measured = v->captureFrame();
         saveFrame(measured, "F01-midpoints");
-        checkTriangle(measured, a, blue);
-        checkTriangle(measured, b, orange);
+        checkTriangle(measured, a, pickedRadius, blue);
+        checkTriangle(measured, b, pickedRadius, orange);
         click(corner);
         click(a);
         QVERIFY(panel->result().ok() && !panel->first().isMidpoint() && panel->second().isMidpoint());
@@ -2714,6 +2897,77 @@ private slots:
         QVERIFY(panel->pins().empty());
         w.close();
     }
+#ifdef RCV_BEARING_DEMO
+    void bearingAssembly() {
+        MainWindow w;
+        w.resize(1160, 780);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        auto* v = w.viewport();
+        QTRY_VERIFY(v->ready());
+        QSignalSpy opened(&w, &MainWindow::opened);
+        w.openFile(QString::fromUtf8(RCV_BEARING_DEMO));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 30000);
+        const auto doc = v->document();
+        const auto leaves = std::ranges::count_if(doc->nodes, [](const auto& n){ return !n.shape.IsNull(); });
+        const auto& bounds = doc->bounds;
+        qInfo() << "Bearing instances" << leaves << "spans (mm)"
+                << bounds.span(0) << bounds.span(1) << bounds.span(2);
+        QCOMPARE(leaves, 39);
+        QVERIFY(std::abs(bounds.span(0) - 220.) < .01);
+        QVERIFY(std::abs(bounds.span(1) - 143.) < .01);
+        QVERIFY(std::abs(bounds.span(2) - 108.5) < .01);
+        v->setOrientation(Orientation::Iso);
+        saveFrame(v->captureFrame(), "bearing");
+
+        auto* dock = w.findChild<QDockWidget*>("measureDock");
+        auto* panel = w.findChild<MeasurePanel*>();
+        auto* mode = w.findChild<QComboBox*>("measureMode");
+        auto* snap = w.findChild<QComboBox*>("measureSnap");
+        QVERIFY(dock && panel && mode && snap);
+        dock->show();
+        QTRY_VERIFY(panel->active());
+        mode->setCurrentIndex(mode->findData(int(MeasureMode::VertexDistance)));
+        snap->setCurrentIndex(snap->findData(int(SnapKind::CircleCenter)));
+        v->setOrientation(Orientation::Top);
+        // Project a point on each front counterbore rim. All dimensions below
+        // come from the two actual GUI picks after the STEP round trip.
+        for (double x : {-92., 92.}) {
+            const auto p = v->project({x, 12., 41.}).toPoint();
+            QVERIFY(v->rect().contains(p));
+            moveTo(v, p);
+            QCOMPARE(v->hovered().snap, SnapKind::CircleCenter);
+            QTest::mouseClick(v, Qt::LeftButton, {}, p);
+        }
+        const auto& result = panel->result();
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        qInfo() << "Bearing counterbores (mm)" << result.diameterA << result.diameterB
+                << "pitch (mm)" << result.value;
+        QVERIFY(std::abs(result.diameterA - 20.) < .001);
+        QVERIFY(std::abs(result.diameterB - 20.) < .001);
+        QVERIFY(std::abs(result.value - 184.) < .001);
+        saveFrame(v->captureFrame(), "bearing-pitch");
+        dock->hide();
+        auto* clip = w.findChild<QDockWidget*>("clipDock");
+        auto* plane = w.findChild<QComboBox*>("clipPlane");
+        auto* pos = w.findChild<QDoubleSpinBox*>("clipPosition");
+        auto* flip = w.findChild<QCheckBox*>("clipFlip");
+        QVERIFY(clip && plane && pos && flip);
+        clip->show();
+        QTRY_VERIFY(v->clipped());
+        plane->setCurrentIndex(plane->findData(1));
+        QCOMPARE(plane->currentText(), QString("XZ"));
+        pos->setValue(81.);
+        QCOMPARE(pos->value(), 81.);
+        v->setOrientation(Orientation::Iso);
+        const auto above = v->captureFrame();
+        flip->click();
+        const auto below = v->captureFrame();
+        QVERIFY(!above.isNull() && !below.isNull() && above != below);
+        saveFrame(below, "bearing-section");
+        QVERIFY(w.close());
+    }
+#endif
     void section() {
         MainWindow w;
         w.show();
@@ -2825,12 +3079,14 @@ private slots:
         QVERIFY(mode->isEnabled());
         w.close();
     }
+#ifdef RCV_ENABLE_XT
     void xtImport() {
         // Use the same native open path for the synthetic sheet and an optional
         // local assembly. Keep the file name, model data and images out of logs.
         QTemporaryDir folder;
         auto path = qEnvironmentVariable("RCV_XT_FILE");
-        if (path.isEmpty()) {
+        const bool synthetic = path.isEmpty();
+        if (synthetic) {
             QVERIFY(folder.isValid());
             path = folder.filePath("三角 片.X_T");
             QFile file(path);
@@ -2928,6 +3184,19 @@ private slots:
         const auto& result = panel->result();
         QVERIFY(result.ok() && result.mode == MeasureMode::VertexDistance && result.value > 0.);
         QVERIFY(std::abs(picked.first().Distance(picked.last()) - result.value) < 1.e-7);
+        QVERIFY(panel->firstExactNs() > 0);
+        auto* timingAction = w.findChild<QAction*>("stepStats");
+        QVERIFY(timingAction && timingAction->isEnabled());
+        QString summary, detail;
+        onDialog<QMessageBox>(w,[&](QMessageBox* report) {
+            summary = report->informativeText();
+            detail = report->detailedText();
+            report->accept();
+        });
+        timingAction->trigger();
+        QVERIFY(summary.contains("并发峰值") && detail.contains("首轮") &&
+                detail.contains("动态上限") && detail.contains("首次成功精测计算"));
+        if (synthetic) saveFrame(v->captureFrame(), "xt-triangle-measure");
         auto* mode = panel->findChild<QComboBox*>("measureMode");
         mode->setCurrentIndex(mode->findData(int(MeasureMode::Bounds)));
         QCOMPARE(panel->selection(), QSet<int>{selected.node});
@@ -3049,6 +3318,7 @@ private slots:
         QVERIFY(v->document() == before && failed.size() == 1);
         verify("inch",.762);
     }
+#endif
     void exchange() {
         MainWindow w;
         w.show();
@@ -3168,6 +3438,7 @@ private slots:
         w.close();
     }
     void closeWindows() {
+        const int contexts = Viewport::liveContexts(), drivers = Viewport::liveDrivers();
         for (int i = 0; i < 20; ++i) {
             MainWindow w;
             w.resize(640,480);
@@ -3176,6 +3447,8 @@ private slots:
             QTRY_VERIFY(w.viewport()->ready());
             QVERIFY(w.close());
             QVERIFY(!w.viewport()->ready());
+            QCOMPARE(Viewport::liveContexts(), contexts);
+            QCOMPARE(Viewport::liveDrivers(), drivers);
         }
         QCoreApplication::processEvents();
         qInfo("20 native windows opened and closed");

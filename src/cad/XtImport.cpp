@@ -1,9 +1,11 @@
 #include "cad/XtImport.h"
 #include "core/LocalPath.h"
-#include "cad/XtGeometry.h"
+#include "cad/XtBuild.h"
+#include "core/ImportBudget.h"
 
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -37,14 +39,18 @@ class Assembly {
 public:
     Assembly(const xt::Nodes& nodes, double scale, Document& doc,
              const std::function<bool()>& stop, const std::function<void(QString)>& report)
-        : geometry(nodes, scale, stop), doc(doc), stop(stop), report(report) {}
+        : geometry(nodes, scale, stop), scale(scale), doc(doc), stop(stop), report(report) {}
 
     void read(const xt::Nodes& data) {
+        QElapsedTimer timer;
+        timer.start();
         QVector<int> parts;
         QSet<int> referenced;
         auto keys = data.keys();
         std::sort(keys.begin(), keys.end());
+        int checked = 0;
         for (int id : std::as_const(keys)) {
+            if (++checked % 4096 == 0 && stop && stop()) throw Failure{ImportError::Cancelled,{}};
             const auto& n = geometry.get(id);
             switch (n.type) {
             case 10: case 12: parts.append(id); break;
@@ -65,14 +71,24 @@ public:
             case 81: attribute(n); break;
             }
         }
-        Bnd_Box box;
-        elapsed.start();
+        // Validate cycles, expansion and all placements before dispatching work.
         for (int id : std::as_const(parts))
-            if (!referenced.contains(id)) box.Add(visit(id, -1, 0, {}));
+            if (!referenced.contains(id)) visit(id, -1, 0, {});
         require(visited.size() == parts.size());
+        auto& t = doc.stepTimings.xt;
+        t.indexNs = timer.nsecsElapsed();
+        xt::buildDefinitions(data,scale,colors,definitions,t,stop,report);
+        timer.start();
+        const auto omitted = t.omitted, approx = t.approximate, supports = t.supports;
+        const auto skipped = std::count_if(definitions.begin(), definitions.end(),
+                                          [](const auto& d){return d.result->shape.IsNull();});
+        // Full documents still report exact extents in the status bar. On mixed
+        // imports even a sound leaf needs only a conservative display box here.
+        const auto box = attach(!skipped && !omitted && !approx && !openSolids);
         if (box.IsVoid() || !doc.displayTriangleCount)
             throw Failure{ImportError::UnsupportedGeometry, "X_T 中没有可可靠重建的曲面。请从原软件另存为 STEP。"};
         doc.bounds = bounds(box);
+        t.assemblyNs = timer.nsecsElapsed();
         if (skipped || omitted || approx || openSolids) {
             doc.complete = false;
             doc.partialMeasurement = std::any_of(doc.nodes.cbegin(),doc.nodes.cend(),[](const Occurrence& n){
@@ -94,16 +110,18 @@ public:
 
 private:
     xt::Geometry geometry;
+    double scale;
     Document& doc;
     const std::function<bool()>& stop;
     const std::function<void(QString)>& report;
-    QElapsedTimer elapsed;
     QHash<int, QVector<int>> instances, faces;
     QHash<int, Quantity_Color> colors;
     QHash<int, QString> names;
-    QHash<int, xt::Part> cache;
+    QHash<int,int> indices;
+    std::vector<xt::Definition> definitions;
+    QVector<int> nodeDefinition;
     QSet<int> visiting, visited;
-    int total = 0, skipped = 0, omitted = 0, approx = 0, supports = 0, openSolids = 0, expanded = 0;
+    int total = 0, openSolids = 0;
 
     void attribute(const Node& a) {
         if (a.values.size() < 8 || !a.ref(7) || !a.ref(1)) return;
@@ -147,10 +165,10 @@ private:
         return TopLoc_Location(tr);
     }
 
-    Bnd_Box visit(int id, int parent, int instance, const TopLoc_Location& world) {
+    void visit(int id, int parent, int instance, const TopLoc_Location& world) {
         if (stop && stop()) throw Failure{ImportError::Cancelled, {}};
         require(!visiting.contains(id) && visiting.size() < 100);
-        if (++expanded > 100000)
+        if (doc.nodes.size() >= 100000)
             throw Failure{ImportError::ResourceLimit, "X_T 展开的装配超出本机预览预算。"};
         visiting.insert(id);
         const auto leave = qScopeGuard([&] { visiting.remove(id); });
@@ -169,33 +187,54 @@ private:
         item.name = names.value(instance, names.value(id, label + " " + item.definitionId));
         if (colors.contains(instance)) item.color = colors.value(instance);
         else if (colors.contains(id)) item.color = colors.value(id);
-        Bnd_Box box;
+        const auto location = item.localToWorld;
+        doc.nodes.append(std::move(item));
         if (def.type == 10) {
-            doc.nodes.append(item);
-            for (int child : instances.value(id)) {
-                const int pos = doc.nodes.size();
-                auto childBox = visit(geometry.get(child, 11).ref(3), index, child, item.localToWorld);
-                if (childBox.IsVoid() || doc.nodes.at(pos).geometryOmitted)
-                    doc.nodes[index].geometryOmitted = true;
-                box.Add(childBox);
-            }
-            if (box.IsVoid()) { doc.nodes.removeLast(); return {}; }
+            nodeDefinition.append(-1);
+            const auto children = instances.value(id);
+            for (int child : children)
+                visit(geometry.get(child, 11).ref(3), index, child, location);
         } else {
-            if (!cache.contains(id)) {
-                auto part = geometry.build(faces.value(id), colors);
-                if (part.shape.IsNull()) ++skipped;
+            if (!indices.contains(id)) {
+                indices.insert(id,int(definitions.size()));
+                definitions.push_back({id,0,faces.take(id),{}});
                 if (def.ref(16) != 3) ++openSolids;
-                omitted += part.omitted;
-                approx += part.approximate;
-                supports += part.analyticSupports.Extent();
-                cache.insert(id, std::move(part));
-                if (report && elapsed.elapsed() > 250) {
-                    report(QStringLiteral("正在还原 X_T 曲面… 已处理 %1 / %2 个定义").arg(cache.size()).arg(faces.size()));
-                    elapsed.restart();
-                }
             }
-            const auto& part = cache.constFind(id).value();
-            if (part.shape.IsNull()) return {};
+            const int d = indices.value(id);
+            ++definitions[d].instances;
+            nodeDefinition.append(d);
+        }
+    }
+
+    Bnd_Box attach(bool full) {
+        // Count expanded permission maps too. A failed surface can leave
+        // many verified edges but no triangles, including on repeated bodies.
+        const auto instanceBytes = [](const xt::Part& part) -> quint64 {
+            const quint64 entries = quint64(part.original.Extent()) + part.analyticSupports.Extent();
+            return 512 + entries * 160 + quint64(part.colors.size()) * 128;
+        };
+        quint64 remaining = 0;
+        for (const auto& d : definitions)
+            remaining += quint64(d.instances) * instanceBytes(*d.result);
+        const auto checkRoom = [&] {
+            const auto memory = systemMemory();
+            if ((memory.physical && remaining > memoryRoom(memory)) || systemPressure() == Pressure::Critical)
+                throw xt::BuildLimit{};
+        };
+        checkRoom();
+        Bnd_Box root;
+        QVector<Bnd_Box> boxes(doc.nodes.size());
+        QElapsedTimer timer;
+        for (int i = 0; i < doc.nodes.size(); ++i) {
+            if (stop && stop()) throw Failure{ImportError::Cancelled, {}};
+            if (nodeDefinition[i] < 0) continue;
+            const auto& d = definitions[nodeDefinition[i]];
+            const auto& part = *d.result;
+            if (i && i % 256 == 0) checkRoom();
+            remaining -= instanceBytes(part);
+            if (part.shape.IsNull()) continue;
+            auto& item = doc.nodes[i];
+            const auto& def = geometry.get(d.id,12);
             item.shape = part.shape.Moved(item.localToWorld);
             item.geometryOmitted = part.omitted || part.approximate || def.ref(16) != 3;
             item.displayTriangleCount = part.triangles;
@@ -211,16 +250,37 @@ private:
                     analytic->Add(it.Key().Moved(item.localToWorld));
                 item.analyticSupports = std::move(analytic);
             }
-            if (item.geometryOmitted) BRepBndLib::Add(item.shape, box);
-            else BRepBndLib::AddOptimal(item.shape,box,false,false);
+            timer.start();
+            if (full) BRepBndLib::AddOptimal(item.shape,boxes[i],false,false);
+            else BRepBndLib::Add(item.shape,boxes[i]);
+            doc.stepTimings.xt.boundsNs += timer.nsecsElapsed();
+            require(!boxes[i].IsVoid());
             doc.displayFaceCount += part.surfaces;
             doc.displayTriangleCount += part.triangles;
-            if (doc.displayTriangleCount > 20000000 || doc.displayFaceCount > 500000)
-                throw Failure{ImportError::ResourceLimit, "X_T 显示几何超出本机预览预算。"};
-            doc.nodes.append(std::move(item));
         }
-        doc.nodes[index].bounds = bounds(box);
-        return box;
+        // Reduce child bounds bottom-up, then remove only the empty subtrees
+        // that the original depth-first import skipped. Keep preorder indices.
+        for (int i = int(doc.nodes.size())-1; i >= 0; --i) {
+            auto& item = doc.nodes[i];
+            if (!boxes[i].IsVoid()) item.bounds = bounds(boxes[i]);
+            if (item.parent < 0) root.Add(boxes[i]);
+            else {
+                boxes[item.parent].Add(boxes[i]);
+                if (boxes[i].IsVoid() || item.geometryOmitted)
+                    doc.nodes[item.parent].geometryOmitted = true;
+            }
+        }
+        int kept = 0;
+        for (int i = 0; i < doc.nodes.size(); ++i) {
+            if (boxes[i].IsVoid()) continue;
+            auto& item = doc.nodes[i];
+            if (item.parent >= 0) item.parent = nodeDefinition[item.parent];
+            nodeDefinition[i] = kept;
+            if (kept != i) doc.nodes[kept] = std::move(item);
+            ++kept;
+        }
+        doc.nodes.resize(kept);
+        return root;
     }
 };
 }
@@ -230,6 +290,7 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
                       const std::function<void(QString)>& progress) try {
     QElapsedTimer timer;
     timer.start();
+    primeImportCpu();
     const auto info = QFileInfo(path);
     if (info.suffix().compare("x_t", Qt::CaseInsensitive) != 0)
         throw Failure{ImportError::UnsupportedFormat, "请选择 Parasolid 文本 X_T 文件。"};
@@ -246,8 +307,12 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
     auto buffer = file.read(xt::MaxBytes + 1);
     if (file.error() != QFile::NoError || buffer.size() != file.size())
         throw Failure{ImportError::InvalidInput, "X_T 文件读取不完整。"};
+    const auto ioNs = timer.nsecsElapsed();
     auto data = xt::decode(std::move(buffer), cancelled);
+    const auto decoded = timer.nsecsElapsed();
     auto doc = std::make_shared<Document>();
+    doc->stepTimings.xt.ioNs = ioNs;
+    doc->stepTimings.xt.decodeNs = decoded - ioNs;
     doc->generation = generation;
     doc->fileName = info.fileName();
     doc->sourceFormat = "X_T";
@@ -258,6 +323,10 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
     return {std::move(doc), {}};
 } catch (const Failure& f) {
     return {{}, f.message, f.code == ImportError::Cancelled, f.code};
+} catch (const xt::BuildLimit&) {
+    return {{}, "X_T 几何超出可用内存或显示预算。", false, ImportError::ResourceLimit};
+} catch (const Standard_OutOfMemory&) {
+    return {{}, "内存不足，无法还原 X_T 模型。", false, ImportError::ResourceLimit};
 } catch (const std::bad_alloc&) {
     return {{}, "内存不足，无法还原 X_T 模型。", false, ImportError::ResourceLimit};
 } catch (const std::runtime_error& e) {

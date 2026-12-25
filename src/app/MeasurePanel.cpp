@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include "app/MeasurePanel.h"
 #include "app/GuideTools.h"
 #include "app/MeasureTools.h"
@@ -359,6 +360,8 @@ int MeasurePanel::precision() const { return precision_->value(); }
 
 void MeasurePanel::setDocument(DocumentPtr doc) {
     document_ = std::move(doc);
+    firstExactNs_ = 0;
+    lastExactBounds_.reset();
     hidden_.clear();
     selection_.clear();
     requested_.reset();
@@ -703,9 +706,12 @@ void MeasurePanel::acceptPick(const Entity& entity) {
         first_ = entity;
         result_ = {};
     } else {
+        QElapsedTimer timer;
+        timer.start();
         auto measured = single ? measure(*document_, mode(), entity)
                                : measure(*document_, mode(), first_, entity);
         if (!measured.ok()) return reject(measured.error);
+        if (!firstExactNs_ && !document_->meshOnly()) firstExactNs_ = timer.nsecsElapsed();
         if (single) first_ = entity;
         else second_ = entity;
         result_ = std::move(measured);
@@ -760,8 +766,22 @@ QSet<int> MeasurePanel::boundsLeaves() const {
 
 void MeasurePanel::updateBounds() {
     if (!active_ || clipped_ || !document_ || mode() != Mode::Bounds) return;
-    result_ = displayEstimate() ? estimateDisplayBounds(*document_, boundsLeaves())
-              : measureBounds(*document_, scope_->currentIndex() == 0 ? selection_ : QSet<int>{});
+    QElapsedTimer timer;
+    timer.start();
+    if (displayEstimate()) {
+        result_ = estimateDisplayBounds(*document_, boundsLeaves());
+    } else {
+        const auto scope = scope_->currentIndex() == 0 ? selection_ : QSet<int>{};
+        if (lastExactBounds_ && lastExactBounds_->first == scope) {
+            result_ = lastExactBounds_->second;
+        } else {
+            result_ = measureBounds(*document_, scope);
+            if (result_.ok() && !document_->meshOnly()) {
+                if (!firstExactNs_) firstExactNs_ = timer.nsecsElapsed();
+                if (document_->sourceFormat == "X_T") lastExactBounds_.emplace(scope,result_);
+            }
+        }
+    }
     refresh();
 }
 

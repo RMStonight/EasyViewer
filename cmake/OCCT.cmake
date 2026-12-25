@@ -1,5 +1,9 @@
 find_package(OpenCASCADE CONFIG REQUIRED COMPONENTS
     FoundationClasses ModelingData ModelingAlgorithms Visualization ApplicationFramework DataExchange)
+# Reject stale CMake caches referencing the retired experimental SDK.
+if(EXISTS "${OpenCASCADE_INSTALL_PREFIX}/.easyviewer-sdk")
+    message(FATAL_ERROR "EasyViewer requires unmodified OCCT. Select the stock SDK in a clean build directory.")
+endif()
 set(RCV_OCCT_VERSION "${OpenCASCADE_MAJOR_VERSION}.${OpenCASCADE_MINOR_VERSION}.${OpenCASCADE_MAINTENANCE_VERSION}")
 message(STATUS "OCCT ${RCV_OCCT_VERSION} from ${OpenCASCADE_DIR}")
 message(STATUS "OCCT headers ${OpenCASCADE_INCLUDE_DIR}, resources ${OpenCASCADE_RESOURCE_DIR}")

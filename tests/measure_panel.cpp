@@ -1,6 +1,8 @@
 #include "app/MeasurePanel.h"
 #include "app/MeasureTools.h"
 #include "cad/GlbImport.h"
+#include "cad/XtImport.h"
+#include "xt_sample.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -13,6 +15,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -43,6 +47,50 @@ class MeasurePanelTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void xtExactBoundsScope() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile input(dir.filePath("two.X_T"));
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        const auto data = xtSample().replace("\n 1 0\n", R"XT(
+ 11 28 28 0 1 4 29 1 0 0 0 0
+ 100 29 29 28 0 0 1 0 0 0 1 0 0 0 1 .5 .2 .3 1 1 ?
+ 1 0
+)XT");
+        QCOMPARE(input.write(data),data.size());
+        input.close();
+        MeasurePanel panel;
+        auto* modes = panel.findChild<QComboBox*>("measureMode");
+        auto* scope = panel.findChild<QComboBox*>("measureScope");
+        QVERIFY(modes && scope);
+        for (double factor : {1000.,1.}) {
+            // Even a reused generation number is a different document.
+            const auto doc = importXt(input.fileName(),5,factor).document;
+            QVERIFY(doc && doc->complete);
+            panel.setDocument(doc);
+            QCOMPARE(panel.firstExactNs(),0);
+            panel.activate();
+            choose(modes,int(MeasureMode::Bounds));
+            scope->setCurrentIndex(0);
+            for (const int leaf : {1,2,1}) {
+                panel.setSelection({leaf});
+                QVERIFY(panel.result().ok());
+                const auto expected = measureBounds(*doc,{leaf});
+                QVERIFY(expected.ok());
+                QCOMPARE(panel.result().bounds.min[0],expected.bounds.min[0]);
+                QCOMPARE(panel.result().category,QStringLiteral("brep"));
+            }
+            scope->setCurrentIndex(1);
+            QVERIFY(panel.result().ok() && std::abs(panel.result().bounds.span(0)-.43*factor)<1.e-6);
+            const auto first = panel.firstExactNs();
+            QVERIFY(first>0);
+            panel.setSelection({2});
+            QCOMPARE(panel.firstExactNs(),first);
+            QVERIFY(std::abs(panel.result().bounds.span(0)-.43*factor)<1.e-6);
+            panel.deactivate();
+        }
+    }
+
     void defaultTool() {
         const auto cad = load("F01_mount.step", 1);
         const auto mesh = importGlb(QStringLiteral(RCV_FIXTURES) + "/F07_box.glb", 2).document;
@@ -151,6 +199,20 @@ private slots:
         choose(modes, int(MeasureMode::EdgeLength));
         panel.resize(670, panel.height());
         QCoreApplication::processEvents();
+        // Font metrics determine whether all seven labels still fit at 670.
+        // Check this width and force the icon breakpoint independently.
+        auto* selector = modes->parentWidget();
+        const auto fullWidth = selector->sizeHint().width();
+        qInfo() << "670px panel: selector / labelled width" << selector->width() << fullWidth;
+        if (selector->width() >= fullWidth) {
+            for (auto* tool : std::as_const(tools)) {
+                QVERIFY(tool->isVisible());
+                QCOMPARE(tool->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+                QVERIFY(selector->rect().contains(tool->geometry()));
+            }
+        }
+        selector->setMaximumWidth(fullWidth - 1);
+        QTRY_VERIFY(selector->width() < fullWidth);
         QVERIFY(!modes->isVisible());
         for (auto* tool : std::as_const(tools)) {
             QVERIFY(tool->isVisible());
@@ -166,7 +228,6 @@ private slots:
         panel.resize(panel.minimumSizeHint().width(), panel.height());
         // The second row can keep the panel wide enough for seven icons.
         // Exercise the selector at its own minimum width on every style.
-        auto* selector = modes->parentWidget();
         selector->setMaximumWidth(selector->minimumSizeHint().width());
         QTRY_VERIFY(modes->isVisible());
         QVERIFY(modes->width() >= modes->sizeHint().width());

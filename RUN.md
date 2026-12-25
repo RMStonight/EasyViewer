@@ -1,15 +1,16 @@
-# EasyViewer 本机内测说明
+# EasyViewer 本机构建与启动
 
-本页适用于 macOS。Windows 11 x64 请从[独立构建与验收步骤](docs/11-windows.md)开始。两端均可在配置测试工程后，执行 `cmake --build --preset release --target bearing_demo`（Windows 将 `release` 换为 `win11`），在对应构建目录生成 [README](README.md) 中的 `BearingAssembly.step`。
+本页适用于 macOS。Windows 11 x64 请从[Windows 构建与验收](docs/11-windows.md)开始。两端均可在配置测试工程后，执行 `cmake --build --preset release --target bearing_demo`（Windows 将 `release` 换为 `win11`），在对应构建目录生成 [README](README.md) 中的 `BearingAssembly.step`。
 
 此版在 Apple M2、macOS 26.3、SDK 26.2、Apple Clang 17、Qt 6.12.0 和 OCCT 7.9.3 下开发。使用 Homebrew 的 qtbase、opencascade 与 Ninja。本机预设按已装依赖的最低二进制版本设置为 macOS 26.0，其他版本和架构未验证。开发构建依赖本机环境。更多记录见 [开发状态](work/STATUS.md)，内测副本的操作说明见 [使用说明](release/README_使用说明.md)。
 
 ## 编译和启动
 
-本轮独立内测副本位于 `build/internal-1.0.0/EasyViewer.app`。在工程根目录执行下面的命令打开安装板。空启动用 `open build/internal-1.0.0/EasyViewer.app`。
+v1.0.1 起，两端都使用原版 OCCT。本机选择 Homebrew 的 opencascade 7.9.3。按 [D28](AGENTS.md) 不再尝试优化内核。开发版构建与启动如下。
 
 ```sh
-open -a "$PWD/build/internal-1.0.0/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
+bash tools/verify_macos.sh release
+open -a "$PWD/build/release/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
 ```
 
 在没有 Qt 的 Mac 上测试时，需要复制完整的独立 `.app`，保留包内框架、插件、资源及符号链接。内测包携带 Qt、OCCT 等非系统依赖，目标机无需另装 Qt、OCCT 或 Homebrew。不要只取 `Contents/MacOS/EasyViewer`。直接编译出的 `build/dev` 和 `build/release` 应用依赖开发机库。当前独立包仅限 Apple Silicon、macOS 26.0 起，使用本机临时签名，未公证，第二台 Mac 未测。
@@ -21,7 +22,7 @@ bash tools/verify_macos.sh dev
 open "$PWD/build/dev/EasyViewer.app"
 ```
 
-需要登录桌面的真实窗口回归时运行 `bash tools/verify_macos.sh dev --gui`。它会打开和关闭多个测试窗口，并在本地保存合成样件的视口帧。无图形会话时省略 --gui。将 dev 换成 release 可单独构建优化版。已有其他位置的 Qt 与 OCCT 时，先分别指定 QTDIR、OCCT_ROOT 安装前缀。
+需要登录桌面的真实窗口回归时运行 `bash tools/verify_macos.sh dev --gui`。它会打开和关闭多个测试窗口，并在本地保存合成样件的视口帧。无图形会话时省略 --gui。将 dev 换成 release 可构建 Release 版。已有其他位置的 Qt 与 OCCT 时，先分别指定 QTDIR、OCCT_ROOT 安装前缀。
 
 手动执行各步的命令如下。
 
@@ -39,7 +40,7 @@ open -a "$PWD/build/dev/EasyViewer.app" "$PWD/fixtures/F01_mount.step"
 按 ⌘O 多选文件，或把本地文件一起拖到三维视口。同一进程为每份模型保留独立窗口，可用「窗口」菜单切换或并排比较。下面的命令可将多份文件交给同一个应用。仅在刻意测试新进程时才加 `-n`。
 
 ```sh
-open -a "$PWD/build/internal-1.0.0/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD/fixtures/F03_inch.step"
+open -a "$PWD/build/release/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD/fixtures/F03_inch.step"
 ```
 
 应用在后台逐份读取，底栏显示进度。旧模型仍可旋转、选择和测量。读取期间暂停截图、GLB 导出、重载和更改 X_T 单位。STL 逐份确认单位，X_T 默认按米载入。将大型装配交给视口显示时，界面可能短暂停顿。
@@ -110,7 +111,16 @@ RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contou
 
 ## Release 与内测副本
 
-1.0.0 的独立构建使用 `build/v1-release`，保留旧版构建。本机 ZIP 的生成与解压复核见 [发布流程](docs/08-release.md#100-版本与-github-release)。下面的通用命令使用常规预设和另一份暂存目录。
+在工程根目录执行以下命令，生成供核验的独立应用和 GitHub Release 候选 ZIP。现有同名输出不会被覆盖。需要另建一份时，可在归档命令末尾追加新的输出根目录。
+
+```sh
+bash tools/verify_macos.sh release --gui
+bash tools/archive_macos.sh --release build/release
+(cd build/publish-v1.0.1 && shasum -a 256 -c EasyViewer-1.0.1-macOS-arm64.zip.sha256)
+open -n build/EasyViewer-1.0.1-macOS-arm64/EasyViewer.app
+```
+
+归档命令只在本机打包、解压核验，不联网或发布。保留完整应用目录和框架链接。独立包使用临时签名，未公证。Windows ZIP 和合并校验清单见[双平台发布流程](docs/08-release.md)。
 
 在登录桌面的 Mac 上，性能入口会在本地按顺序打开合成文件，使用真实视口连续旋转至少 30 秒，并在独立窗口交替开关 20 轮。可另加 `--isolate` 对比同窗口换模与新建窗口，或 `--cycles-only` 只测关窗。打包步骤在新的暂存目录工作，不覆盖已有副本。每次重做请换个未使用的目录名。
 
@@ -129,7 +139,7 @@ open "$PWD/build/local-review/EasyViewer.app"
 
 每次清理前先核验独立包版本、签名、SHA256SUMS 和 ZIP 解压结果。保留原始输入、验收基线、测试代码、当前验证记录和源文档。
 
-## 1.0.0 缓存专项复核
+## 缓存专项复核
 
 正向 X、Y、Z 始终绘制，负向平时只显示圆圈，悬停才显示文字。端点自然遮挡。正对某个轴时再点圆心可翻面，例如俯视点 Y 进入底视，再点圆心回到俯视。
 
@@ -146,9 +156,9 @@ open "$PWD/build/local-review/EasyViewer.app"
 
 专项复测用 `ctest --preset release -R "^step_cache$"` 和 `./build/release/rcv_gui_tests stepCacheManagement xtUnits`。测试在临时目录生成 X_T 和缓存，目录打开测试拦截 file URL，不启动 Finder。
 
-### STEP 加载基准
+### STEP 和 X_T 加载基准
 
-仅在本机将 STEP_FILE 指向获准的原件。基准进程默认不读写应用缓存。通过 --cache-dir 指定新的专用临时目录，两次调用分别验证写入和跨进程命中。临时目录含原始几何，完成后仅清理本次创建的目录。--verify-local 适合含可测直线边的装配，核对实际边长和端点距离，抽测直径、局部限制与预览拒测。配合 --repeat 还会在交互测试结束后通过真实视口点选直边，核对工具栏结果。单独验证仅预览文件时省略此参数。
+仅在本机将 STEP_FILE 和 RCV_XT_FILE 指向获准的本地原件。X_T 基准按米读取。基准进程默认不读写应用缓存。通过 --cache-dir 指定新的专用临时目录，两次调用分别验证写入和跨进程命中。临时目录含原始几何，完成后仅清理本次创建的目录。--verify-local 适合含可测直线边的装配，核对实际边长和端点距离，抽测直径、局部限制与预览拒测。配合 --open-only 或 --repeat 还会在首帧计时结束后通过真实视口点选直边，核对工具栏结果。单独验证仅预览文件时省略此参数。
 
 ```sh
 ./build/release/rcv_gui_tests stepCacheManagement stepBoundaryPreview stepRecoveredMeasurement partialMeasurement gizmoNavigation
@@ -157,13 +167,23 @@ cache_dir="$(mktemp -d)"
 ./build/release/rcv_bench --model "$STEP_FILE" --cache-dir "$cache_dir" --verify-local --repeat
 ```
 
-用独立进程依次比较无磁盘缓存的首次打开，保持相同供电、前台状态和视口。等待内存压力正常后再执行下一条。上限包含调用线程，实际分档见 stepStages。统计首帧时保留等待用时，单列压力等待、后台或遮挡样本。openSample 按秒记录，系统交换量反映全机。localOpen 的 reused 是同会话复用，diskHit 是读磁盘。两者均为假才是原文件转换。不要清除操作系统缓存。
+用独立进程依次比较无磁盘缓存的首次打开，保持相同供电、前台状态和视口。等待内存压力正常后再执行下一条。STEP 的批次上限包含调用线程，分布见 stepStages 中的 checkLimits 和 meshLimits。统计首帧时保留等待用时，单列压力等待、后台或遮挡样本。openSample 按秒记录，系统交换量反映全机。localOpen 的 reused 是同会话复用，diskHit 是读磁盘。两者均为假才是原文件转换。不要清除操作系统缓存。
 
 ```sh
 EASYVIEWER_STEP_THREADS=1 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
 EASYVIEWER_STEP_THREADS=2 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
-EASYVIEWER_STEP_THREADS=4 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
+./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only
 ```
+
+自动模式不设固定线程档位。EASYVIEWER_STEP_THREADS 和 EASYVIEWER_XT_THREADS 可设为任意正整数，仅用于限制上限。不要把预算采样当作实测线程数。X_T 的 xtStages 分别报告预算采样 limitSamples、实际峰值 peakWorkers、重建经过时间 buildMs、工作线程累计用时和慢定义。首轮及重试与各算法阶段交叉。viewStages、localPick 和 localTool 分别反映显示、点选和精测，不能直接相加。应用内可在“帮助 → 模型加载统计…”展开详细信息。
+
+```sh
+./build/release/rcv_bench --model "$RCV_XT_FILE" --verify-local --open-only
+EASYVIEWER_XT_THREADS=1 ./build/release/rcv_bench --model "$RCV_XT_FILE" --verify-local --open-only
+./build/release/rcv_xt_import_tests --verify-serial "$RCV_XT_FILE"
+```
+
+`--verify-serial` 会在同一进程另读一份单线程结果，按原实例顺序比对拓扑、点坐标、颜色、权限和边长。额外占用一份模型内存，仅在资源充足的测试机使用。
 
 需要退回更保守的行为时，可对单个本地进程设置环境变量 `EASYVIEWER_STEP_RECOVERY=solid`，仅隔离受损实体，或 `EASYVIEWER_STEP_RECOVERY=off` 禁用错引恢复。两者均保留常规读取校验。取消变量后恢复默认策略。不开启任何向外发送的诊断。
 
@@ -171,4 +191,4 @@ EASYVIEWER_STEP_THREADS=4 ./build/release/rcv_bench --model "$STEP_FILE" --verif
 
 只在本机处理模型。STEP 首轮接受有明确长度单位、自包含且具有原始几何的文件，外链、单位不明或只有三角面的 STEP 会被拒绝。所有计算采用毫米和原始右手坐标。标准相机以 +Y 向上，选取装配实例时采用其世界位置。点到平面和夹角依据无限平面，实体间隙和圆边最小距使用有限几何。外形尺寸按世界轴向计算，整模范围包含隐藏件。
 
-使用测试数据和获准的本地副本。不要把真实供应商模型、标注截图或含个人路径的构建日志发到仓库。本页脚本生成本机验证包。1.0.0 公开附件的 Mac 应用仍未完成 Developer ID 签名、公证及第二台 Mac 验收。
+使用测试数据和获准的本地副本。不要把真实供应商模型、标注截图或含个人路径的构建日志发到仓库。Mac 应用仍未完成 Developer ID 签名、公证及第二台 Mac 验收。

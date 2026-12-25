@@ -34,7 +34,7 @@ QByteArray cacheKey(const QByteArray& digest, bool guarded, const QString& xtUni
     // Keep the original STEP key byte-for-byte compatible with 0.1.13.
     const auto runtime = QByteArray(OCC_VERSION_STRING_EXT "/" QT_VERSION_STR "/")
         + QSysInfo::buildAbi().toUtf8();
-    const auto profile = xtUnit.isEmpty()
+    auto profile = xtUnit.isEmpty()
         ? "easyviewer-step-v3/" + runtime + (guarded ? "/guarded/" : "/standard/")
             + qgetenv("EASYVIEWER_STEP_RECOVERY")
         : "easyviewer-xt-v1/" + runtime + "/" + xtUnit.toLatin1();

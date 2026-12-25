@@ -9,7 +9,15 @@
 #include <QSet>
 
 namespace rcv::xt {
+struct BuildLimit {};
 namespace rolling { class Envelope; }
+// Per build call, summed over face attempts. The two rounds and the three
+// stages are independent breakdowns of the same elapsed time.
+struct BuildStats {
+    qint64 firstNs = 0, retryNs = 0;
+    qint64 boundaryNs = 0, validationNs = 0, meshNs = 0;
+    int retries = 0, recovered = 0; // whole-face retries and those yielding a meshed face
+};
 struct Part {
     TopoDS_Shape shape;
     TopTools_MapOfShape original;
@@ -17,6 +25,7 @@ struct Part {
     QVector<ShapeColor> colors;
     int surfaces = 0, omitted = 0, approximate = 0;
     qint64 triangles = 0;
+    BuildStats stats;
 };
 
 class Geometry {

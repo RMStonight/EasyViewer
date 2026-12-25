@@ -1,11 +1,18 @@
+#ifdef _WIN32
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 #include "app/MainWindow.h"
 #include "app/StepCacheDialog.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileOpenEvent>
+#include <QIcon>
 #include <QTimer>
 #ifdef Q_OS_WIN
+#include <QImage>
+#include <QPixmap>
 #include <cstdlib>
 #endif
 #include <utility>
@@ -51,7 +58,10 @@ class ViewerApplication final : public QApplication {
 public:
     using QApplication::QApplication;
     void start() {
-        auto* window = new rcv::MainWindow({}, rcv::systemMemory, rcv::StepCacheDialog::fromSettings());
+        // Deployment checks must not touch the user's persistent model cache.
+        auto cache = qgetenv("EASYVIEWER_DISABLE_CACHE") == "1"
+            ? nullptr : rcv::StepCacheDialog::fromSettings();
+        auto* window = new rcv::MainWindow({}, rcv::systemMemory, std::move(cache));
         window->setAttribute(Qt::WA_DeleteOnClose);
         window->show();
         pending_.append(arguments().mid(1));
@@ -85,12 +95,31 @@ private:
 };
 
 int main(int argc, char** argv) {
+#ifdef Q_OS_WIN
+    // Keep model windows grouped under one taskbar identity across builds.
+    if (FAILED(SetCurrentProcessExplicitAppUserModelID(L"EasyViewer.Desktop")))
+        qWarning("Could not set the EasyViewer taskbar identity");
+#endif
     ViewerApplication app(argc, argv);
     locateResources();
     app.setApplicationName("EasyViewer");
     app.setApplicationVersion(EASYVIEWER_VERSION);
     app.setApplicationDisplayName(app.applicationName());
     app.setOrganizationName(app.applicationName());
+#ifdef Q_OS_WIN
+    // Match Explorer's native resource selection for caption and taskbar
+    // sizes between ICO entries, including 24/48 px on a 150% desktop.
+    QIcon icon(QStringLiteral(":/icons/EasyViewer.ico"));
+    for (int size : {16, 20, 24, 28, 40, 48, 56}) {
+        auto handle = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+            MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR));
+        if (!handle) continue;
+        const auto image = QImage::fromHICON(handle);
+        DestroyIcon(handle);
+        if (!image.isNull()) icon.addPixmap(QPixmap::fromImage(image));
+    }
+    app.setWindowIcon(icon);
+#endif
     app.start();
     return app.exec();
 }

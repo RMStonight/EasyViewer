@@ -3,13 +3,18 @@
 #include "cad/Measure.h"
 #include "cad/GlbExport.h"
 #include "cad/GlbImport.h"
+#ifdef RCV_ENABLE_XT
 #include "xt_sample.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QSet>
+#ifdef Q_OS_WIN
+#include <QStorageInfo>
+#endif
 #include <QTemporaryDir>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -115,6 +120,7 @@ void roundTrip(const QString& file, const QString& dir) {
     if (QFileInfo(file).baseName().startsWith("F02")) checkSeparateProcess(file, dir);
 }
 
+#ifdef RCV_ENABLE_XT
 void xtRoundTrip(const QTemporaryDir& temp) {
     const auto file = temp.filePath("三角 片.X_T");
     write(file, xtSample());
@@ -217,6 +223,8 @@ void xtPartial(const QTemporaryDir& temp) {
             "X_T analytic vs bounded face");
 }
 
+#endif
+
 void recovery(const QDir& fixtures, const QTemporaryDir& temp) {
     auto raw = contents(fixtures.filePath("F02_platform.stp"));
     const auto first = raw.indexOf(" = CLOSED_SHELL");
@@ -240,9 +248,9 @@ void recovery(const QDir& fixtures, const QTemporaryDir& temp) {
     for (int i = 0; i < restored->nodes.size(); ++i) {
         const auto& node = restored->nodes[i];
         if (node.shape.IsNull()) continue;
-        TopExp_Explorer edge(node.shape, TopAbs_EDGE);
-        require(edge.More(), "no edge");
-        const auto result = measure(*restored, MeasureMode::EdgeLength, {42, i, edge.Current()});
+        TopExp_Explorer edges(node.shape, TopAbs_EDGE);
+        require(edges.More(), "no edge");
+        const auto result = measure(*restored, MeasureMode::EdgeLength, {42, i, edges.Current()});
         if (node.geometryOmitted) {
             require(!result.ok() && node.measurementGeometry && node.measurementGeometry->IsEmpty(),
                     "recovered sheet became measurable");
@@ -359,12 +367,50 @@ void management(const QDir& fixtures, const QTemporaryDir& temp) {
 #endif
 }
 
+#ifdef Q_OS_WIN
+void windowsCachePaths(const QTemporaryDir& temp) {
+    StepCache cache(temp.filePath("local"));
+    require(!cache.configure("//server/share/EasyViewerCache", 1024)
+            && !cache.configure(temp.filePath("cache:stream"), 1024), "invalid Windows cache path");
+    if (QStorageInfo(temp.path()).fileSystemType().toUpper() != "NTFS") {
+        std::cout << "SKIP junction subcase (temporary directory is not on NTFS)\n";
+        return;
+    }
+    const auto target = temp.filePath("cache-real");
+    const auto link = temp.filePath("cache-link");
+    require(QDir().mkdir(target), "junction target");
+    const auto sentinel = QDir(target).filePath(QString(64, 'c') + ".evstep");
+    write(sentinel, "EVSTEP03protected");
+    // Use fixed relative names inside our temporary directory. Junctions
+    // require no elevated symlink privilege on a local NTFS volume.
+    QProcess junction;
+    junction.setWorkingDirectory(temp.path());
+    junction.start(qEnvironmentVariable("SystemRoot") + "/System32/cmd.exe",
+                   {"/D", "/C", "mklink", "/J", "cache-link", "cache-real"});
+    require(junction.waitForFinished() && junction.exitCode() == 0
+            && QFileInfo(link).isJunction() && QFileInfo::exists(QDir(link).filePath(QFileInfo(sentinel).fileName())),
+            "create NTFS junction");
+    StepCache redirected(link);
+    require(!cache.configure(link, 1024) && !cache.configure(QDir(link).filePath("EasyViewerCache"), 1024)
+            && !redirected.ensureDirectory() && redirected.entries().isEmpty() && !redirected.clear()
+            && !QDir(target).exists("EasyViewerCache") && contents(sentinel) == "EVSTEP03protected",
+            "cache followed NTFS junction");
+    require(QDir().rmdir(link) && QFileInfo::exists(sentinel), "remove test junction");
+}
+#endif
+
 void configureCache(const QDir& fixtures, const QTemporaryDir& temp) {
     const auto oldDir = temp.filePath("原缓存");
     const auto newDir = temp.filePath("新 位置/EasyViewerCache");
     const auto stepFile = fixtures.filePath("F01_mount.step");
-    const auto xtFile = temp.filePath("switch.x_t");
-    write(xtFile, xtSample());
+#ifdef RCV_ENABLE_XT
+    const auto otherFile = temp.filePath("switch.x_t");
+    const auto otherBytes = xtSample();
+#else
+    const auto otherFile = temp.filePath("switch.step");
+    const auto otherBytes = contents(fixtures.filePath("F03_inch.step"));
+#endif
+    write(otherFile, otherBytes);
     auto cache = std::make_shared<StepCache>(oldDir);
     SessionImporter reader(1, cache);
     constexpr qint64 limit = 4LL << 20;
@@ -373,14 +419,14 @@ void configureCache(const QDir& fixtures, const QTemporaryDir& temp) {
     require(QDir(temp.path()).mkdir("新 位置"), "custom parent setup");
     const auto first = reader(stepFile, 80).document;
     require(first && first->stepTimings.cacheBytes > 0, "initial directory setup");
-    const auto pending = reader(xtFile, 81, {}, [&](const QString& stage) {
+    const auto pending = reader(otherFile, 81, {}, [&](const QString& stage) {
         if (stage.contains("保存本地"))
             require(cache->configure(newDir, limit), "directory switch during save");
     });
     require(pending.document && cache->directory() == newDir && cache->quotaBytes() == limit
             && QDir(newDir).exists() && cache->entries().isEmpty()
             && StepCache(oldDir).entries().size() == 1, "stale write after directory switch");
-    const auto second = reader(xtFile, 82).document;
+    const auto second = reader(otherFile, 82).document;
     const auto third = reader(stepFile, 83).document;
     require(second && third && second->stepTimings.cacheBytes > 0 && !second->stepTimings.reused
             && !third->stepTimings.diskHit && cache->entries().size() == 2, "mixed cache in new location");
@@ -389,7 +435,7 @@ void configureCache(const QDir& fixtures, const QTemporaryDir& temp) {
     write(other, "unrelated");
     write(unrelated, "unrelated");
     QString error;
-    require(!cache->configure(xtFile, limit, &error) && !error.isEmpty()
+    require(!cache->configure(otherFile, limit, &error) && !error.isEmpty()
             && !cache->configure("relative", limit) && !cache->configure(newDir, 0)
             && cache->directory() == newDir && cache->quotaBytes() == limit
             && cache->entries().size() == 2, "invalid configuration replaced prior settings");
@@ -401,7 +447,7 @@ void configureCache(const QDir& fixtures, const QTemporaryDir& temp) {
     require(cache->configure(newDir, reduced) && cache->quotaBytes() == reduced
             && cache->entries().size() == 1 && cache->entries().first().bytes <= reduced, "quota not enforced");
     require(cache->clear() && cache->entries().isEmpty() && contents(other) == "unrelated"
-            && contents(unrelated) == "unrelated" && contents(xtFile) == xtSample(), "custom clear scope");
+            && contents(unrelated) == "unrelated" && contents(otherFile) == otherBytes, "custom clear scope");
     require(cache->configure(oldDir, limit), "restore old directory");
     const auto restored = reader(stepFile, 84).document;
     require(restored && restored->stepTimings.diskHit, "old cache not preserved");
@@ -456,8 +502,13 @@ int main(int argc, char** argv) {
         recovery(fixtures, temp);
         management(fixtures, temp);
         faceColors(fixtures, temp);
+#ifdef RCV_ENABLE_XT
         xtRoundTrip(temp);
         xtPartial(temp);
+#endif
+#ifdef Q_OS_WIN
+        windowsCachePaths(temp);
+#endif
         configureCache(fixtures, temp);
         return 0;
     } catch (const std::exception& error) {

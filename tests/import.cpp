@@ -27,6 +27,7 @@
 #include <XCAFDoc_ShapeTool.hxx>
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <iostream>
 #include <numbers>
@@ -64,7 +65,9 @@ DocumentPtr load(const QString& path, quint64 generation) {
     require(t.parseNs > 0 && t.reparseNs == 0 && t.validationNs > 0 &&
             t.readNs >= t.parseNs + t.validationNs && t.convertNs > 0 &&
             t.transferNs >= t.convertNs + t.releaseNs && t.extractNs >= t.topologyNs &&
-            t.batches == t.serialBatches + t.dualBatches + t.quadBatches &&
+            t.batches == std::accumulate(t.meshLimits.cbegin(), t.meshLimits.cend(), 0) &&
+            (t.meshLimits.empty() || (t.meshLimits.firstKey() >= 1 && t.meshLimits.lastKey() == t.meshWorkers)) &&
+            (t.checkLimits.empty() || (t.checkLimits.firstKey() >= 1 && t.checkLimits.lastKey() == t.checkWorkers)) &&
             t.definitions > 0 && !t.slowest.empty() && t.slowest.size() <= 8 &&
             std::is_sorted(t.slowest.cbegin(), t.slowest.cend(),
                 [](const auto& a, const auto& b) { return a.totalNs > b.totalNs; }),
@@ -484,6 +487,16 @@ void testGenerated(const QTemporaryDir& dir) {
     reject(writeFile(dir, "empty.stp", {}), ImportError::EmptyModel);
     reject(writeFile(dir, "fake.step", "solid cube\nendsolid cube"), ImportError::InvalidInput);
     reject(dir.filePath("missing.step"), ImportError::InvalidInput);
+    // A recognised payload with an unsupported suffix must not reach a reader.
+    for (const auto& suffix : QStringList{
+#ifndef RCV_ENABLE_XT
+             "X_T",
+#endif
+             "x_b", "sldprt", "sldasm", "dwg"}) {
+        const auto refused = importModel(writeFile(dir, "excluded." + suffix, bytes), 14);
+        require(!refused.document && refused.code == ImportError::UnsupportedFormat
+                && !refused.error.isEmpty(), "unexpected format enabled");
+    }
 }
 
 void testLocalPaths(const QTemporaryDir& dir, const QByteArray& bytes, const Document& original) {

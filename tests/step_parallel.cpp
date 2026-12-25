@@ -48,6 +48,9 @@ void checkLimit(int upper) {
         require(BRepCheck_Analyzer(shape, false, parallel).IsValid());
     });
     require(limit >= 1 && limit <= upper && active == 0 && peak >= 1 && peak <= limit);
+#ifdef Q_OS_MACOS
+    require(!performanceCpuCount() || limit <= performanceCpuCount());
+#endif
     std::cout << "cap " << upper << " effective " << limit << " observed " << peak << '\n';
     require(policy.checkpoint("mesh", policy.meshEstimate(faces)));
     const int meshLimit = runStepBatch(&policy, faces, StepOperation::Mesh, [&](bool parallel) {
@@ -55,6 +58,7 @@ void checkLimit(int upper) {
         require(mesh.IsDone());
     });
     require(meshLimit >= 1 && meshLimit <= upper);
+    std::cout << "mesh ceiling " << meshLimit << '\n';
     int triangles = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         TopLoc_Location loc;
@@ -74,7 +78,32 @@ void checkLimit(int upper) {
 }
 
 int main() {
-    for (int limit : {1, 2, 4}) checkLimit(limit);
+    primeImportCpu();
+    for (int limit : {1, 2, 3, 4, 5, 7}) {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+        const auto before = systemImportCpu();
+#endif
+#ifdef Q_OS_WIN
+        const auto nextSample = std::chrono::steady_clock::now() + 80ms;
+#endif
+        checkLimit(limit);
+#ifdef Q_OS_WIN
+        // Short parallel batches can complete within one host timer tick.
+        std::this_thread::sleep_until(nextSample);
+#endif
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+        const auto after = systemImportCpu();
+#ifdef Q_OS_WIN
+        if (!before.logical || !after.logical) {
+            require(!before.logical && !after.logical);
+            std::cout << "restricted CPU sampler, serial fallback\n";
+            continue;
+        }
+#endif
+        require(after.logical > 0 && after.processUs >= before.processUs);
+        require(after.busy != before.busy || after.idle != before.idle);
+#endif
+    }
     bool cancelled = false;
     ImportPolicy policy([] { return MemorySample{16ull << 30, 8ull << 30, 1ull << 30}; },
                         [] { return Pressure::Normal; }, [&] { return cancelled; }, [](QString){});

@@ -1,4 +1,5 @@
 #include "cad/XtIntersection.h"
+#include "cad/XtGeometry.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -10,7 +11,11 @@
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_ToroidalSurface.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -27,6 +32,59 @@ void checkEdge(const TopoDS_Edge& edge, const QVector<gp_Pnt>& guide, GeomAbs_Cu
     check(BRepAdaptor_Curve(edge).GetType() == type);
     check(BRep_Tool::Pnt(TopExp::FirstVertex(edge,true)).Distance(guide.front()) < 1.e-7);
     check(BRep_Tool::Pnt(TopExp::LastVertex(edge,true)).Distance(guide.back()) < 1.e-7);
+}
+
+void checkTrimmedFace() {
+    using namespace rcv::xt;
+    // A many-sided face in YZ plus an unbounded plane which must fail
+    // both attempts. Repeated Y coordinates alone cannot identify a vertex.
+    Nodes nodes;
+    nodes[1] = {14,{0,0,0,0,0,2,0,3,'+'}};
+    nodes[2] = {15,{0,0,10,1,0}};
+    nodes[3] = {50,{0,0,0,0,0,0,'+',0,0,0,1,0,0,0,1,0}};
+    nodes[4] = {14,{0,0,0,0,0,0,0,3,'+'}};
+    constexpr int n = 64;
+    QVector<gp_Pnt> source;
+    for (int i = 0; i < n; ++i) {
+        const double angle = 2.*std::numbers::pi*i/n;
+        source.append({0.,50.*std::cos(angle),20.*std::sin(angle)});
+    }
+    for (int i = 0; i < n; ++i) {
+        const int id = 10+5*i;
+        const double next = 10+5*((i+1)%n), prev = 10+5*((i+n-1)%n);
+        const auto& p = source.at(i);
+        const auto dir = gp_Vec(source.at((i+n-1)%n),p).Normalized();
+        nodes[id] = {17,{0,2,next,prev,id+1.,0,id+3.,0,0,'+'}};
+        nodes[id+1] = {18,{0,0,0,0,0,id+2.,0}};
+        nodes[id+2] = {29,{0,0,0,0,0,0,p.Y(),p.Z()}};
+        nodes[id+3] = {16,{0,0,0,0,0,0,id+4.}};
+        nodes[id+4] = {30,{0,0,0,0,0,0,'+',0,p.Y(),p.Z(),0,dir.Y(),dir.Z()}};
+    }
+    const std::function<bool()> cancel;
+    const Geometry geometry(nodes,1.,cancel);
+    const auto part = geometry.build({1,4},{});
+    const auto& stats = part.stats;
+    check(part.surfaces == 1 && part.omitted == 1 && !part.approximate && part.triangles > 0);
+    check(part.original.Extent() == 2*n+1);
+    check(stats.retries == 1 && !stats.recovered && stats.retryNs > 0);
+    check(stats.boundaryNs > 0 && stats.validationNs > 0 && stats.meshNs > 0);
+    check(stats.firstNs+stats.retryNs == stats.boundaryNs+stats.validationNs+stats.meshNs);
+
+    // Projected endpoints outside the exact tolerance must remain ineligible
+    // even when the wide-axis search puts them inside the candidate window.
+    nodes[12].values[5] = 1.2e-5;
+    source[0].SetX(1.2e-5);
+    const auto moved = geometry.build({1},{});
+    check(moved.approximate + moved.omitted == 1);
+    bool rejected = false;
+    for (TopExp_Explorer it(moved.shape,TopAbs_VERTEX); it.More(); it.Next()) {
+        const auto p = BRep_Tool::Pnt(TopoDS::Vertex(it.Current()));
+        const bool match = std::any_of(source.cbegin(),source.cend(),
+                                       [&](const gp_Pnt& v) { return v.Distance(p) < 1.e-5; });
+        check(moved.original.Contains(it.Current()) == match);
+        rejected |= !match;
+    }
+    check(rejected);
 }
 
 Handle(Geom_BSplineSurface) ruledPatch() {
@@ -72,6 +130,7 @@ Handle(Geom_BSplineSurface) periodicCylinder() {
 
 int main() {
     using rcv::xt::exactIntersection;
+    checkTrimmedFace();
     const Handle(Geom_Plane) plane = new Geom_Plane(gp::Origin(),gp::DZ());
     const Handle(Geom_Plane) cross = new Geom_Plane(gp_Pnt(3,0,0),gp::DX());
     const QVector<gp_Pnt> line{{3,1,0},{3,0,0},{3,-1,0}};
@@ -237,8 +296,8 @@ int main() {
         patch->SetPole(i,1,{0.,double(i),8.e-8},1.);
         patch->SetPole(i,2,{100.,double(i),2.e-7},1.);
     }
-    const double x = -200./3.;
-    check(exactIntersection(plane,patch,{{x,1,0},{x,2,0},{x,4,0}},false,.1).IsNull());
+    const double outsideX = -200./3.;
+    check(exactIntersection(plane,patch,{{outsideX,1,0},{outsideX,2,0},{outsideX,4,0}},false,.1).IsNull());
 
     // A non-ruled surface whose v=1/2 iso lies in the XY plane.
     patch->IncreaseDegree(2,2);

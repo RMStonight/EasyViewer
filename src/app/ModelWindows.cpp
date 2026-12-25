@@ -37,10 +37,10 @@ OpenQueue::Loader checked(OpenQueue::Loader load, MemoryReader memory,
         const auto error = checkImportBudget(memory(), file.suffix(), file.size());
         if (stop()) return {{}, {}, true, ImportError::Cancelled};
         ImportResult result;
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         auto* session = shared ? shared.get() : load.target<SessionImporter>();
         const auto suffix = file.suffix().toLower();
-        if (session && (suffix == "step" || suffix == "stp") && file.size() >= (64ll << 20)) {
+        if (session && (suffix == "step" || suffix == "stp") && file.size() >= guardedStepBytes) {
             ImportPolicy control(memory, systemPressure, stop, report);
             if (!control.admit(path, !error.isEmpty())) {
                 if (stop()) return {{}, {}, true, ImportError::Cancelled};

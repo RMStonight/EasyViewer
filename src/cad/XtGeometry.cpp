@@ -5,6 +5,8 @@
 #include "cad/XtPolar.h"
 #include "cad/XtSplines.h"
 
+#include <QElapsedTimer>
+
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -40,6 +42,7 @@
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <Standard_ConstructionError.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -61,6 +64,30 @@
 namespace rcv::xt {
 namespace {
 constexpr double match = 1.e-5; // mm. Do not use display deflection as a snap tolerance.
+// One clock per attempt, including rejected faces and early returns. Charge
+// each interval to just one stage even when OCCT throws during triangulation.
+class FaceClock {
+    QElapsedTimer timer_;
+    qint64& round_;
+    qint64* stage_;
+    qint64 last_ = 0;
+public:
+    FaceClock(BuildStats& stats, bool retry)
+        : round_(retry ? stats.retryNs : stats.firstNs), stage_(&stats.boundaryNs) {
+        timer_.start();
+    }
+    void enter(qint64& next) {
+        const qint64 now = timer_.nsecsElapsed();
+        *stage_ += now - last_;
+        last_ = now;
+        stage_ = &next;
+    }
+    ~FaceClock() {
+        const qint64 now = timer_.nsecsElapsed();
+        *stage_ += now - last_;
+        round_ += now;
+    }
+};
 struct Unsupported {};
 void check(bool ok) { if (!ok) throw Unsupported{}; }
 gp_Dir direction(const Node& n, int i) {
@@ -72,11 +99,6 @@ gp_Ax2 axes(const gp_Pnt& o, const Node& n, int axis, int x) {
     const auto a = direction(n,axis), b = direction(n,x);
     check(std::abs(a.Dot(b)) < 1.e-7);
     return {o, a, b};
-}
-double parameter(const Handle(Geom_Curve)& basis, const gp_Pnt& p) {
-    GeomAPI_ProjectPointOnCurve projection(p, basis);
-    check(projection.NbPoints() && projection.LowerDistance() < .01);
-    return projection.LowerDistanceParameter();
 }
 Handle(Geom_BSplineCurve) interpolate(const QVector<gp_Pnt>& guide) {
     Handle(TColgp_HArray1OfPnt) samples = new TColgp_HArray1OfPnt(1,guide.size());
@@ -185,6 +207,45 @@ bool withinTolerance(const TopoDS_Shape& shape, double limit) {
     for (TopExp_Explorer it(shape,TopAbs_VERTEX); it.More(); it.Next())
         if (!(BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())) <= limit)) return false;
     return true;
+}
+
+// Large faces may have thousands of trims. Narrow the candidates along
+// the widest axis after all ordered uses of the loop points are complete.
+// Only the original 3D distance predicate can grant measurement access.
+void markSourceVertices(const TopoDS_Shape& shown, QVector<gp_Pnt>& vertices,
+                        TopTools_MapOfShape& original) {
+    if (vertices.isEmpty()) return;
+    int axis = 0;
+    if (vertices.size() >= 32) {
+        double widest = 0.;
+        for (int i = 1; i <= 3; ++i) {
+            const auto [lo,hi] = std::minmax_element(vertices.cbegin(),vertices.cend(),
+                [i](const gp_Pnt& a, const gp_Pnt& b) { return a.Coord(i) < b.Coord(i); });
+            const double span = hi->Coord(i)-lo->Coord(i);
+            if (span > widest) { widest = span; axis = i; }
+        }
+        if (axis) std::sort(vertices.begin(),vertices.end(),[axis](const gp_Pnt& a, const gp_Pnt& b) {
+            return a.Coord(axis) < b.Coord(axis);
+        });
+    }
+    for (TopExp_Explorer it(shown,TopAbs_VERTEX); it.More(); it.Next()) {
+        const auto& vertex = it.Current();
+        if (axis && original.Contains(vertex)) continue;
+        const auto p = BRep_Tool::Pnt(TopoDS::Vertex(vertex));
+        auto first = vertices.cbegin(), last = vertices.cend();
+        if (axis) {
+            // Use a deliberately wider window to absorb rounding at its limits.
+            const double x = p.Coord(axis);
+            first = std::lower_bound(first,last,x-2.*match,[axis](const gp_Pnt& v, double x) {
+                return v.Coord(axis) < x;
+            });
+            last = std::upper_bound(first,last,x+2.*match,[axis](double x, const gp_Pnt& v) {
+                return x < v.Coord(axis);
+            });
+        }
+        if (std::any_of(first,last,[&](const gp_Pnt& v) { return v.Distance(p)<match; }))
+            original.Add(vertex);
+    }
 }
 
 // OCCT can accumulate a few ULPs when propagating a seam's edge tolerance
@@ -486,7 +547,8 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
     const bool ring = !fin.ref(4);
     gp_Pnt start, end;
     if (trim) {
-        start = point(source,8);
+        const auto sourceStart = point(source,8);
+        start = sourceStart;
         end = point(source,11);
         if (edge.ref(6)) {
             if (!forward) std::swap(start,end);
@@ -496,7 +558,7 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
             if (finish.Distance(start) < finish.Distance(end)) std::swap(start,end);
         }
         forward = source.number(15) > source.number(14);
-        if (start.Distance(point(source,8)) > match) forward = !forward;
+        if (start.Distance(sourceStart) > match) forward = !forward;
     } else if (!ring) {
         start = vertex(get(fin.ref(3),17).ref(4));
         end = vertex(fin.ref(4));
@@ -594,10 +656,10 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
         } else if (!keepParametric && plane) {
             // The plane map is affine. Lift the original control points
             // with their weights and knots, without a fitted 3-D curve.
-            if (linear) result = BRepBuilderAPI_MakeEdge(
-                surf->Value(uv->Value(a).X(),uv->Value(a).Y()),
-                surf->Value(uv->Value(b).X(),uv->Value(b).Y())).Edge();
-            else result = BRepBuilderAPI_MakeEdge(GeomAPI::To3d(uv,plane->Pln()),a,b).Edge();
+            if (linear) {
+                const auto p = uv->Value(a), q = uv->Value(b);
+                result = BRepBuilderAPI_MakeEdge(surf->Value(p.X(),p.Y()),surf->Value(q.X(),q.Y())).Edge();
+            } else result = BRepBuilderAPI_MakeEdge(GeomAPI::To3d(uv,plane->Pln()),a,b).Edge();
         } else {
             sourceUV = Handle(Geom2d_BSplineCurve)::DownCast(uv->Copy());
             if (basis.ref(7) != surfaceId) otherSupport = surf;
@@ -642,6 +704,8 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
                                        guide, ring, std::isnan(error) ? 0. : error*scale_);
         } catch (const Unsupported&) {
             // A blend boundary need not have an explicit second surface.
+        } catch (const Standard_OutOfMemory&) {
+            throw;
         } catch (const Standard_Failure&) {
             // Kernel intersection failed. Preserve the preview below.
         }
@@ -679,6 +743,8 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
                                     result=exactIntersection(surface,offset,guide,ring,
                                                              std::isnan(error)?0.:error*scale_);
                                 }
+                            } catch (const Standard_OutOfMemory&) {
+                                throw;
                             } catch (const Standard_Failure&) {
                                 // A non-smooth offset is not a verified contact.
                             }
@@ -695,6 +761,8 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
                 } catch (const rolling::Rejected&) {
                     // Unsupported or singular contacts retain the source chart.
                 } catch (const Unsupported&) {
+                } catch (const Standard_OutOfMemory&) {
+                    throw;
                 } catch (const Standard_Failure&) {
                 }
             }
@@ -709,7 +777,17 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
             check(c->IsClosed());
             result = BRepBuilderAPI_MakeEdge(c).Edge();
         } else {
-            double a = parameter(c,start), b = parameter(c,end);
+            // Reuse the curve adaptor only within this trim. Project and
+            // validate each endpoint independently over the entire curve.
+            GeomAPI_ProjectPointOnCurve projection;
+            projection.Init(c,c->FirstParameter(),c->LastParameter());
+            const auto parameter = [&](const gp_Pnt& p) {
+                projection.Perform(p);
+                check(projection.NbPoints() && projection.LowerDistance() < .01);
+                return projection.LowerDistanceParameter();
+            };
+            const double a = parameter(start);
+            double b = parameter(end);
             if (c->IsPeriodic() && b <= a + Precision::PConfusion()) b += c->Period();
             check(b > a && (b-a) < 1.e10);
             result = BRepBuilderAPI_MakeEdge(c,a,b).Edge();
@@ -871,6 +949,8 @@ TopoDS_Face Geometry::blend(const Node& face, const QVector<TopoDS_Edge>& edges,
         } catch (const rolling::Rejected&) {
             // The full source rails must match. Try the trimmed pipe below.
         } catch (const Unsupported&) {
+        } catch (const Standard_OutOfMemory&) {
+            throw;
         } catch (const Standard_Failure&) {
         }
     }
@@ -891,12 +971,16 @@ TopoDS_Face Geometry::blend(const Node& face, const QVector<TopoDS_Edge>& edges,
     } else {
         spine = curve(source);
     }
+    const auto first = spine->FirstParameter(), last = spine->LastParameter();
+    GeomAPI_ProjectPointOnCurve projection;
+    projection.Init(spine,first,last);
+    const bool bounded = !Precision::IsInfinite(first) && !Precision::IsInfinite(last);
+    const auto start = bounded ? spine->Value(first) : gp_Pnt();
+    const auto end = bounded ? spine->Value(last) : gp_Pnt();
     auto onEnvelope = [&](const gp_Pnt& p) {
-        GeomAPI_ProjectPointOnCurve projection(p,spine);
+        projection.Perform(p);
         double d = projection.NbPoints() ? projection.LowerDistance() : Precision::Infinite();
-        if (!Precision::IsInfinite(spine->FirstParameter()) && !Precision::IsInfinite(spine->LastParameter()))
-            d = std::min({d,p.Distance(spine->Value(spine->FirstParameter())),
-                           p.Distance(spine->Value(spine->LastParameter()))});
+        if (bounded) d = std::min({d,p.Distance(start),p.Distance(end)});
         check(std::abs(d-radius) < .08);
     };
     std::array<Handle(Geom_BSplineCurve),4> c;
@@ -970,7 +1054,8 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
     auto addFace = [&](int id, bool retry) {
         if (cancel_ && cancel_()) throw std::runtime_error("已取消读取。");
         if (out.triangles > 20000000)
-            throw std::runtime_error("X_T 几何超出三角化预算。");
+            throw BuildLimit{};
+        FaceClock clock(out.stats,retry);
         const auto& face = get(id,14);
         const auto& surface = get(face.ref(7));
         bool approx = false, valid = true;
@@ -980,6 +1065,8 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
         Handle(Geom_Surface) carrier;
         try {
             if (surface.type != 56) carrier = support(surface);
+        } catch (const Standard_OutOfMemory&) {
+            throw;
         } catch (const Standard_Failure&) {
             valid = false;
         } catch (const Unsupported&) {
@@ -1078,6 +1165,8 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
                         edges.append(edge);
                         builder.Add(wire,edge);
                         approx |= sampled;
+                    } catch (const Standard_OutOfMemory&) {
+                        throw;
                     } catch (const Standard_Failure&) {
                         valid = false;
                     } catch (const Unsupported&) {
@@ -1185,6 +1274,7 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
                 fix.Perform();
                 result = fix.Face();
             }
+            clock.enter(out.stats.validationNs);
             check(!result.IsNull() && result.NbChildren());
             if (!BRepCheck_Analyzer(result).IsValid()) {
                 BRepLib::SameParameter(result,match,false);
@@ -1199,6 +1289,7 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
             if (!polar && !whole && !isolated && surface.type != 56) check(containsEdges(result,edges));
             if (!approx && !checkedTolerance(result)) approx = true;
             if (reverse) result.Reverse();
+            clock.enter(out.stats.meshNs);
             TopLoc_Location loc;
             const auto triangulate = [&](double deflection, double angle) {
                 BRepMesh_IncrementalMesh mesh(result,deflection,false,angle,false);
@@ -1214,6 +1305,7 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
                 check(triangulate(.08,.32));
             }
             const auto& tri = BRep_Tool::Triangulation(result,loc);
+            clock.enter(out.stats.validationNs);
             // A face is eligible only if all of its source trims survived.
             if (!approx && !isolated && !whole && !polar) {
                 if (!sameSupport(carrier,result)) approx = true;
@@ -1273,13 +1365,17 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
             shown = result;
             out.triangles += tri->NbTriangles();
             ++out.surfaces;
+            if (retry) ++out.stats.recovered;
             if (approx) ++out.approximate;
+        } catch (const Standard_OutOfMemory&) {
+            throw;
         } catch (const Standard_Failure&) {
             // OCCT rejected the face. Fall back to its boundaries below.
         } catch (const Unsupported&) {
             // A failed topology or trim check must not produce a filled face.
         }
         if (shown.IsNull()) {
+            clock.enter(out.stats.validationNs);
             if (!retry && valid && (usedFaceEndpoints || surface.type == 50 || surface.type == 51 ||
                                    surface.type == 52 || surface.type == 53 ||
                                    surface.type == 56 || surface.type == 68)) return false;
@@ -1308,15 +1404,14 @@ Part Geometry::build(const QVector<int>& faces, const QHash<int,Quantity_Color>&
                 BRep_Tool::Tolerance(TopoDS::Edge(it.Current())) <= match && withinTolerance(it.Current(),match))
                 out.original.Add(it.Current());
         }
-        for (TopExp_Explorer it(shown,TopAbs_VERTEX); it.More(); it.Next()) {
-            const auto p = BRep_Tool::Pnt(TopoDS::Vertex(it.Current()));
-            if (std::any_of(vertices.cbegin(),vertices.cend(),[&](const auto& v){return v.Distance(p)<match;}))
-                out.original.Add(it.Current());
-        }
+        markSourceVertices(shown,vertices,out.original);
         return true;
     };
     for (int id : faces) {
-        if (!addFace(id,false)) addFace(id,true);
+        if (!addFace(id,false)) {
+            ++out.stats.retries;
+            addFace(id,true);
+        }
     }
     if (compound.NbChildren()) out.shape = compound;
     return out;

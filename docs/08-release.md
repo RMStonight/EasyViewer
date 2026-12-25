@@ -53,69 +53,39 @@ codesign --verify --deep --strict --verbose=2 "$app"
 
 本机按 D07 仅保留最新验证通过的内测包及同版本的 dev、release 构建。[核验新包](../RUN.md#release-与内测副本)通过后，将确认属于旧版本的编译目录、内测包及多余的暂存副本移至废纸篓。保留原始样件、客户模型、测试基准、测试记录和设置。新包未通过核验时保留上一版。
 
-## 1.0.0 版本与 GitHub Release
+## 1.0.1 版本与 GitHub Release
 
-**首发决定 D27**　使用标签 `v1.0.0` 和标题 `EasyViewer 1.0.0`。按维护者授权发布 Windows x64 原包、macOS arm64 独立包与 SHA256SUMS。Mac 复用已核验的应用，另建目录补入 Qt 许可正文和新版使用说明，排除部署日志并重建校验清单。此次明确披露两端签名限制，后续 Developer ID 分发仍需完成下方验收。当前 `d463beb` 是 0.1.10，不能直接给它打标签。按 [07 发布判定](07-validation.md#发布判定)，当前 Mac 二进制为受限候选。下面分开处理源码和可执行程序。
+**D28**　Windows 11 x64 和 macOS arm64 均使用原版 OCCT 7.9.3。两份 ZIP 和一份 `SHA256SUMS` 随同一个 `v1.0.1` 发布。保留 [1.0.0 历史说明](../release/v1.0.0.md) 和原标签。Mac 包采用 ad hoc 签名，未公证。Windows 主程序未签名。签名状态和分发限制见[发布说明](../release/v1.0.1.md)。
 
-### 本机生成与复核
+### 在 Mac 上复建与归档
 
-版本只改 [CMakeLists.txt](../CMakeLists.txt) 的 `project(... VERSION ...)`。CMake 将版本传给 Qt 应用、macOS 的两个 plist 字段、Windows RC 资源、基准和数值报告。更新 [使用说明](../release/README_使用说明.md)、[变更记录](../release/CHANGELOG.md)、[验收摘要](../release/验收摘要.md) 与 [GitHub 正文](../release/v1.0.0.md)。缓存格式版本只在数据布局或权限策略改变时更新。
-
-在仓库根目录、已登录的 macOS 桌面执行。使用全新构建目录，保留已有版本。已有同版本内测包时，最后一行可加第二个参数指定新的输出目录，如 `build/review-02`。
+在已登录的 macOS 桌面、仓库根目录运行。使用干净的 `build/release`。若已有同名归档，在最后一行传入第二个路径参数选择新的输出根目录，保留已验证的包。
 
 ```sh
-set -e
 unset RCV_XT_FILE RCV_TIP_FILE
-b=build/v1-release
-python3 tools/check.py
-cmake --preset release -B "$b" -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix opencascade)"
-cmake --build "$b" -j4
-ctest --test-dir "$b" --output-on-failure
-for m in M2 M3 M4 M6 M7; do
-  python3 tools/check.py --through "$m" --report "$b/$m.json"
-done
-mkdir -p "$b/images"
-"$b/rcv_occlusion_tests"
-RCV_TEST_IMAGES="$PWD/$b/images" "$b/rcv_gui_tests"
-python3 tools/check_glb.py "$b/images/F02-ui.glb"
-bash tools/archive_macos.sh "$b"
+bash tools/verify_macos.sh release --gui
+bash tools/archive_macos.sh --release build/release
 ```
 
-[归档脚本](../tools/archive_macos.sh) 先核对应用版本与 CMake 缓存，再调用本机打包脚本，用 ditto 保留框架链接，重新解压、复核内部清单和签名，输出 ZIP 及同名 `.sha256`。本机启动用 `open build/internal-1.0.0/EasyViewer.app`。校验用 `(cd build && shasum -a 256 -c EasyViewer-1.0.0-macOS-arm64-internal.zip.sha256)`。已有包不会被覆盖。
+[归档脚本](../tools/archive_macos.sh) 对照 CMake 和 plist 版本，核对每个 OCCT 动态库来源，收集运行库、许可和说明。生成 `build/EasyViewer-1.0.1-macOS-arm64/EasyViewer.app` 与 `build/publish-v1.0.1/EasyViewer-1.0.1-macOS-arm64.zip`。重新解压核查清单、架构、依赖及签名。ZIP 旁的 `.sha256` 供本机核对。省略 `--release` 会生成独立内测包，不作为发布附件。
 
-### 正式附件怎么选
+### 双平台汇合
 
-- **源码**。GitHub 按标签自动提供 ZIP 和 tar.gz。当前 [正文](../release/v1.0.0.md) 列明两个平台的附件和限制。另附的 Windows 交接 ZIP 和补丁用于内部开发，不传到 Release。
-- **Mac**。建议单个 ZIP，内含完整应用、使用说明、依赖材料和验收范围，另附 `EasyViewer-1.0.0-macOS-arm64.zip.sha256`。无需安装器。现有脚本限定 ad hoc，审计脚本同样只接受 ad hoc。带 `-internal` 的 ZIP、构建日志、原始缓存及本机验收目录均不可作为正式附件。
-- **后续 Developer ID 分发前**。复核 qtbase 文本，审核所打包的 17 项组件和源码提供方式。另建分发暂存目录，从同一提交构建，按 [Apple 分发打包说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) 由内至外用 Developer ID Application 签名，启用固化运行时和可信时间戳。按 [Apple 公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) 提交公证 ZIP，确认 Accepted 后将票据装订到 app，验证 stapler、codesign 和 Gatekeeper。更新依赖与验收说明，重新生成包内清单，再用 ditto 生成最终 ZIP，最后生成外层哈希。用无 Homebrew 的第二台 Mac 按实际下载路径验证启动、打开、测量、截图和导出，复核 QA36–44。更改签名或装订后原哈希失效。
-- **Windows 后续复建**。完成 [W01–W04](11-windows.md) 和分发评审后，压缩包含 exe、DLL、平台插件、OCCT 资源和许可材料的完整目录。说明所需 x64 VC++ 运行库。按平台区分附件名，使用 `EasyViewer-1.0.0-Windows-x64.zip`。
-
-### 获得发布授权后再执行
-
-1. 检查 `git status --short --untracked-files=all`、`git diff --check` 和新增文件。逐项暂存已审核的源文件、测试、文档、脚本和忽略规则。运行 `git diff --cached --check`、`git diff --cached --stat`，确认没有真实模型、缓存、个人路径、私钥和产物。提交后从该提交复建、验证，确认工作区干净、目标分支为 main。若使用 PR，等合入后核对实际合入提交。
-2. **先推提交，再打标签**。确认 `git remote get-url origin` 归属 `RMStonight/EasyViewer`。以下命令遇到同名标签或远端分叉应停下核对。不要强推、移动旧标签或推送全部标签。
+1. 对照 [Windows 构建说明](11-windows.md)，确认 Windows 实包和提交的源码相符。检查 ZIP 完整性、包内校验清单、PE x64 和 1.0.1 文件及产品版本、Qt 平台插件、原版 OCCT 及资源、VC++ 运行库与许可文件。保留原始 ZIP 字节，使用下面的发布名称。开发交接包、内测说明、构建日志和私有模型均不上传。
+2. 两份候选包核对完毕后，在发布目录新建合并清单。若同名清单已经存在，先核对，避免覆盖。
 
 ```sh
-set -e
-test "$(git branch --show-current)" = main
-test -z "$(git status --porcelain)"
-grep -Fqx 'project(EasyViewer VERSION 1.0.0 LANGUAGES CXX)' CMakeLists.txt
-git fetch origin --tags
-git merge-base --is-ancestor origin/main HEAD
-test -z "$(git tag --list v1.0.0)"
-git push origin HEAD:refs/heads/main
-test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
-git tag -a v1.0.0 -m "EasyViewer 1.0.0" HEAD
-git push origin refs/tags/v1.0.0
-git ls-remote origin 'refs/tags/v1.0.0*'
+(
+    set -eC
+    cd build/publish-v1.0.1
+    mac=EasyViewer-1.0.1-macOS-arm64.zip
+    win=EasyViewer-1.0.1-Windows-x64.zip
+    test -f "$mac" && test -f "$win" || exit 1
+    shasum -a 256 "$mac" "$win" > SHA256SUMS
+    shasum -a 256 -c SHA256SUMS
+)
 ```
 
-3. 进入 [新建 Release](https://github.com/RMStonight/EasyViewer/releases/new)，选择已推送的 `v1.0.0`，核对解引用后的提交 SHA。填写标题、粘贴正文，保存草稿。已安装并登录 GitHub CLI 时，也可用下列命令代替网页建草稿。推送标签本身不会执行这些步骤。
-
-```sh
-gh release create v1.0.0 --repo RMStonight/EasyViewer --verify-tag --draft \
-  --title "EasyViewer 1.0.0" --notes-file release/v1.0.0.md
-```
-
-4. 发布前核对仓库可见范围与源码授权。若希望首发即能下载应用，保持草稿直至正式包就绪，更新正文里的下载范围，逐个上传已验收的 ZIP 和对应校验文件。启用不可变发布时，发布后不能再补附件，见 [GitHub Release 管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。稳定版不勾选 Pre-release，按需要设为 Latest，最后点 Publish release。
-5. 在 [目标页面](https://github.com/RMStonight/EasyViewer/releases/tag/v1.0.0) 核对标题、标签、提交、附件和 SHA-256，重新下载验证。若发现错误，记录影响并停止推荐有问题的版本，修复后用新补丁版本和新标签发布。
+3. 发布前按 [07 发布判定](07-validation.md#发布判定) 列出验收范围。Mac 正式签名和公证、第二台 Mac、Windows 干净机及第三方分发材料的复核分别记录。不要用关闭系统安全设置的方式通过启动检查。
+4. 获得发布授权后，检查 `git status --short --untracked-files=all`、`git diff --check`、待提交清单和 `git diff --cached --check`。确认无模型、日志、缓存、个人路径、凭据或构建产物。核对远端为 `RMStonight/EasyViewer`，分支为 `main`。验证实际提交，确认远端没有分叉和同名标签。先推提交，再在该提交上创建并推送带注释的 `v1.0.1`，禁止强推或移动已有标签。
+5. 在 [GitHub Releases](https://github.com/RMStonight/EasyViewer/releases) 建立草稿，核对提交和标签，标题为 `EasyViewer 1.0.1`。使用[正文](../release/v1.0.1.md)和两份 ZIP、合并的 `SHA256SUMS`。确认附件齐全后一起发布，并核对可下载文件与本地散列。源码由标签生成，不附带本机环境或测试数据。

@@ -15,6 +15,7 @@
 #include <QRectF>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 
 namespace rcv {
@@ -185,7 +186,7 @@ private:
         for (int i = hoverPoint; i >= dimension; --i)
             if (!frame.guides[i].isEmpty()) drawLines(frame.guides[i],palette[i],3.,1.8);
         std::array<Handle(Prs3d_TextAspect), selectedPoint> styles;
-        for (int i = strokes.size() - 1; i >= 0; --i) {
+        for (auto i = std::ssize(strokes) - 1; i >= 0; --i) {
             if (strokes[i].isEmpty()) continue;
             const auto& ink = palette[i];
             drawLines(strokes[i], ink, 3., 1.6);

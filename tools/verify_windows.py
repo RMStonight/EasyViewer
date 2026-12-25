@@ -24,6 +24,10 @@ def configure(args):
             if not (directory / check).is_file():
                 raise ValueError(f"{key} must contain {check}")
             cmd.append(f"-D{key}:PATH={directory.resolve().as_posix()}")
+    if args.tbb:
+        if not (args.tbb / "TBBConfig.cmake").is_file():
+            raise ValueError("Expected the directory containing TBBConfig.cmake")
+        cmd.append("-DTBB_DIR:PATH=" + args.tbb.resolve().as_posix())
     if args.dll_dir:
         cmd.append("-DRCV_EXTRA_DLL_DIRS:STRING=" + ";".join(p.resolve().as_posix() for p in args.dll_dir))
     return cmd
@@ -34,6 +38,7 @@ def main():
     parser.add_argument("--qt", type=Path, help="directory containing Qt6Config.cmake")
     parser.add_argument("--occt", type=Path, help="directory containing OpenCASCADEConfig.cmake")
     parser.add_argument("--resources", type=Path, help="OCCT data root if the SDK default is incorrect")
+    parser.add_argument("--tbb", type=Path, help="directory containing TBBConfig.cmake")
     parser.add_argument("--dll-dir", type=Path, action="append", help="additional DLL directory (repeatable)")
     parser.add_argument("--gui", action="store_true", help="also run interactive desktop tests and GLB check")
     parser.add_argument("--stage", action="store_true", help="also assemble a new local test copy")
@@ -46,7 +51,7 @@ def main():
     print("Results in", evidence.relative_to(ROOT), flush=True)
     env = os.environ.copy()
     # All default validation runs use the public fixtures and synthetic data.
-    for key in ("RCV_XT_FILE", "RCV_TIP_FILE", "RCV_TEST_IMAGES", "QT_QPA_PLATFORM",
+    for key in ("RCV_STEP_FILE", "RCV_XT_FILE", "RCV_TIP_FILE", "RCV_TEST_IMAGES", "QT_QPA_PLATFORM",
                 "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
         env.pop(key, None)
 
