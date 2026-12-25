@@ -6,6 +6,7 @@
 
 namespace rcv {
 class StepCache;
+struct StepPreviewSink;
 // X_T uses the metre convention. Call importXt to override it. STL needs an explicit unit.
 ImportResult importModel(const QString& path, quint64 generation,
                          const std::function<bool()>& cancelled = {},
@@ -21,7 +22,8 @@ public:
                             const std::function<bool()>& cancelled = {},
                             const std::function<void(QString)>& progress = {});
     ImportResult read(const QString&, quint64, const std::function<bool()>&,
-                      const std::function<void(QString)>&, ImportPolicy*, double xtMmPerUnit = XtDefaultMmPerUnit);
+                      const std::function<void(QString)>&, ImportPolicy*, double xtMmPerUnit = XtDefaultMmPerUnit,
+                      const StepPreviewSink* preview = nullptr);
 private:
     qint64 minimumBytes_;
     std::shared_ptr<StepCache> disk_;

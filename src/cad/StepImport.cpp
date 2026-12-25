@@ -12,6 +12,8 @@
 #endif
 #include "core/ImportPolicy.h"
 #include "cad/StepMeshPlan.h"
+#include "cad/StepPreviewMesh.h"
+#include "cad/StepOutline.h"
 #include "cad/StepParallel.h"
 #include <Standard_OutOfMemory.hxx>
 #include "cad/StepImport.h"
@@ -604,13 +606,14 @@ public:
         : result_(result), preview_(preview), indicator_(indicator), large_(large), progress_(progress),
           colors_(XCAFDoc_DocumentTool::ColorTool(result.xde->document->Main())) {}
 
-    void run() {
+    void run(const StepPreviewSink* sink) {
         sinceUpdate_.start();
         TDF_LabelSequence roots;
         XCAFDoc_DocumentTool::ShapeTool(result_.xde->document->Main())->GetFreeShapes(roots);
+        if (sink && sink->publish && previewRoom()) stage(roots,*sink);
         Bnd_Box all;
         for (const auto& root : roots)
-            all.Add(visit(root, -1, {}));
+            all.Add(visit(root, -1, nullptr));
         result_.bounds = readBounds(all);
         if (recovered_)
             result_.warnings.append(QStringLiteral("已单独重新剖分 %1 个曲面，原始几何未改变。").arg(recovered_));
@@ -648,12 +651,14 @@ private:
         qint64 triangles = 0;
         int solids = 0;
         bool affected = false;
+        bool invalid = false, failedBatch = false, omitted = false, reported = false;
+        bool incomplete() const { return invalid || failedBatch || omitted; }
         QVector<ShapeColor> styles;
     };
 
     Prepared definition(const TDF_Label& def, const TopoDS_Shape& shape) {
         Prepared part;
-        part.shape = prepare(shape);
+        part.shape = prepare(shape,part);
         if (part.shape.IsNull()) return part;
         for (TopExp_Explorer it(part.shape, TopAbs_FACE); it.More(); it.Next()) {
             TopLoc_Location loc;
@@ -681,13 +686,50 @@ private:
         return part;
     }
 
-    Bnd_Box visit(const TDF_Label& instance, int parent, const TopLoc_Location& parentWorld) {
+    Prepared& prepared(const QString& id, const TDF_Label& def, const TopoDS_Shape& shape) {
+        auto found = prepared_.find(id);
+        if (found == prepared_.end()) {
+            QElapsedTimer partTime;
+            partTime.start();
+            auto& timing = result_.stepTimings;
+            const auto check = timing.topologyNs, mesh = timing.meshNs;
+            const auto initial = timing.initialMeshNs, retry = timing.retryNs;
+            const auto retries = timing.retryFaces, omitted = timing.omitted;
+            found = prepared_.insert(id, definition(def, shape));
+            ++timing.definitions;
+            StepDefinitionTime rec{staging_ ? staging_->ordinal() : sourceOrdinal_ + 1, int(found.value().faces),
+                timing.topologyNs - check, timing.meshNs - mesh, partTime.nsecsElapsed(),
+                timing.initialMeshNs - initial, timing.retryNs - retry,
+                timing.retryFaces - retries, timing.omitted - omitted};
+            auto& slow = timing.slowest;
+            if (slow.size() < 8 || rec.totalNs > slow.back().totalNs) {
+                auto pos = std::lower_bound(slow.begin(), slow.end(), rec,
+                    [](const auto& a, const auto& b){ return a.totalNs > b.totalNs; });
+                slow.insert(pos, rec);
+                if (slow.size() > 8) slow.removeLast();
+            }
+            if (progress_ && sinceUpdate_.elapsed() >= 250) {
+                progress_(QStringLiteral("正在准备显示… 已处理 %1 个零件定义").arg(prepared_.size()));
+                sinceUpdate_.restart();
+            }
+        }
+        return found.value();
+    }
+
+    struct Description {
+        Occurrence node;
+        TDF_Label def;
+        TopoDS_Shape localShape;
+        bool assembly;
+    };
+
+    Description describe(const TDF_Label& instance, int parent, const Occurrence* ancestor) {
         indicator_.check();
         if (path_.size() >= 128 || ++visited_ > 100000)
             throw Failure{ImportError::ResourceLimit, "装配层级过深或实例过多，请拆分后重试。"};
         Occurrence node;
         node.parent = parent;
-        node.id = parent < 0 ? entry(instance) : result_.nodes.at(parent).id + '/' + entry(instance);
+        node.id = ancestor ? ancestor->id + '/' + entry(instance) : entry(instance);
         TDF_Label def = instance;
         for (int hops = 0; XCAFDoc_ShapeTool::IsReference(def); ++hops) {
             TDF_Label next;
@@ -717,7 +759,7 @@ private:
         // that intrinsic placement to children instead of displaying the shape.
         if (assembly && !localShape.IsNull())
             node.localToParent = node.localToParent * localShape.Location();
-        node.localToWorld = parentWorld * node.localToParent;
+        node.localToWorld = ancestor ? ancestor->localToWorld * node.localToParent : node.localToParent;
         if (!assembly && !localShape.IsNull()) {
             node.shape = localShape.Moved(node.localToWorld);
             QElapsedTimer clock;
@@ -730,8 +772,57 @@ private:
         }
         if (!node.color)
             node.color = colorOf(def);
-        if (!node.color && parent >= 0)
-            node.color = result_.nodes.at(parent).color;
+        if (!node.color && ancestor)
+            node.color = ancestor->color;
+        return {std::move(node),def,localShape,assembly};
+    }
+
+    bool previewRoom() const {
+        return !indicator_.policy || (indicator_.policy->allowPreview() && indicator_.policy->room() >= (512ull << 20));
+    }
+
+    bool collect(const TDF_Label& instance, int parent, const Occurrence* ancestor, StepPreviewPlan& plan) {
+        auto [node,def,shape,assembly] = describe(instance,parent,ancestor);
+        const int index = plan.append(node,def,shape,assembly);
+        if (index < 0 || !previewRoom()) return false;
+        if (assembly) {
+            path_.insert(node.definitionId);
+            TDF_LabelSequence children;
+            XCAFDoc_ShapeTool::GetComponents(def,children,false);
+            for (const auto& child : children)
+                if (!collect(child,index,&node,plan)) return false;
+            path_.remove(node.definitionId);
+        }
+        return true;
+    }
+
+    void stage(const TDF_LabelSequence& roots, const StepPreviewSink& sink) {
+        QElapsedTimer timer;
+        timer.start();
+        auto& times = result_.stepTimings;
+        StepPreviewPlan plan(sink,result_.generation,[&]{ indicator_.check(); });
+        auto reset = qScopeGuard([&]{ path_.clear(); visited_ = 0; staging_ = nullptr; });
+        for (const auto& root : roots) {
+            if (!collect(root,-1,nullptr,plan)) {
+                times.previewScanNs = timer.nsecsElapsed();
+                return;
+            }
+        }
+        plan.start();
+        times.previewScanNs = timer.nsecsElapsed();
+        staging_ = &plan;
+        while (const auto* job = plan.next()) {
+            const auto& part = prepared(job->id,job->label,job->shape);
+            if (!previewRoom()) break;
+            timer.start();
+            plan.update(part.shape,part.incomplete() || part.affected || preview_.uncertain);
+            times.previewCopyNs += timer.nsecsElapsed();
+        }
+        plan.flush();
+    }
+
+    Bnd_Box visit(const TDF_Label& instance, int parent, const Occurrence* ancestor) {
+        auto [node,def,localShape,assembly] = describe(instance,parent,ancestor);
 
         const int index = static_cast<int>(result_.nodes.size());
         Bnd_Box box;
@@ -742,7 +833,7 @@ private:
             XCAFDoc_ShapeTool::GetComponents(def, children, false);
             for (const auto& child : children) {
                 const int childIndex = static_cast<int>(result_.nodes.size());
-                const auto childBox = visit(child, index, node.localToWorld);
+                const auto childBox = visit(child, index, &node);
                 if (childBox.IsVoid() || result_.nodes.at(childIndex).geometryOmitted)
                     result_.nodes[index].geometryOmitted = true;
                 box.Add(childBox);
@@ -755,28 +846,20 @@ private:
                 return {};
             }
         } else {
-            auto found = prepared_.find(node.definitionId);
-            if (found == prepared_.end()) {
-                QElapsedTimer partTime;
-                partTime.start();
-                auto& timing = result_.stepTimings;
-                const auto check = timing.topologyNs, mesh = timing.meshNs;
-                found = prepared_.insert(node.definitionId, definition(def, localShape));
-                StepDefinitionTime rec{++timing.definitions, int(found.value().faces),
-                    timing.topologyNs - check, timing.meshNs - mesh, partTime.nsecsElapsed()};
-                auto& slow = timing.slowest;
-                if (slow.size() < 8 || rec.totalNs > slow.back().totalNs) {
-                    auto pos = std::lower_bound(slow.begin(), slow.end(), rec,
-                        [](const auto& a, const auto& b){ return a.totalNs > b.totalNs; });
-                    slow.insert(pos, rec);
-                    if (slow.size() > 8) slow.removeLast();
+            auto& part = prepared(node.definitionId,def,localShape);
+            // Apply failures in source order even when the preview scheduler
+            // prepared this definition early. This preserves bounds and warnings.
+            if (!part.reported) {
+                ++sourceOrdinal_;
+                if (part.invalid) {
+                    const QString warning = QStringLiteral("存在拓扑异常，请核对受影响的面和实体。");
+                    if (!result_.warnings.contains(warning)) result_.warnings.append(warning);
                 }
-                if (progress_ && sinceUpdate_.elapsed() >= 250) {
-                    progress_(QStringLiteral("正在准备显示… 已处理 %1 个零件定义").arg(prepared_.size()));
-                    sinceUpdate_.restart();
-                }
+                if (part.failedBatch)
+                    result_.warnings.append("零件网格生成未正常完成，已逐面检查显示结果。");
+                if (part.incomplete()) result_.complete = false;
+                part.reported = true;
             }
-            const auto& part = found.value();
             const auto& display = part.shape;
             if (!display.IsNull()) {
                 node.geometryOmitted = !display.IsSame(localShape) || part.affected || preview_.uncertain;
@@ -839,6 +922,7 @@ private:
         for (int pass = 0; pass < 2; ++pass) {
             indicator_.check();
             if (pass) {
+                ++result_.stepTimings.secondAttempts;
                 retry.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
                 retry.Relative = false;
                 retry.Deflection = .01;
@@ -852,7 +936,7 @@ private:
         return false;
     }
 
-    TopoDS_Shape prepare(const TopoDS_Shape& shape) {
+    TopoDS_Shape prepare(const TopoDS_Shape& shape, Prepared& part) {
         if (shape.IsNull()) return {};
         TopExp_Explorer faces(shape, TopAbs_FACE);
         int faceCount = 0;
@@ -887,12 +971,7 @@ private:
         ++stats.checkLimits[workers];
         stats.topologyNs += check.nsecsElapsed();
         indicator_.check();
-        if (!valid) {
-            result_.complete = false;
-            const QString warning = QStringLiteral("存在拓扑异常，请核对受影响的面和实体。");
-            if (!result_.warnings.contains(warning))
-                result_.warnings.append(warning);
-        }
+        part.invalid = !valid;
         indicator_.check();
         faces.ReInit();
         if (!faces.More())
@@ -916,11 +995,17 @@ private:
                 progress_(QStringLiteral("正在生成显示网格… 第 %1 批").arg(stats.batches));
                 sinceUpdate_.restart();
             }
+            QElapsedTimer initial;
+            initial.start();
             const int limit = runStepBatch(policy, count, StepOperation::Mesh, [&](bool parallel) {
                 params.InParallel = parallel;
                 BRepMesh_IncrementalMesh mesh(batch, params, indicator_.Start());
-                success &= mesh.IsDone();
+                if (!mesh.IsDone()) {
+                    ++stats.failedBatches;
+                    success = false;
+                }
             });
+            stats.initialMeshNs += initial.nsecsElapsed();
             indicator_.check();
             stats.meshWorkers = std::max(stats.meshWorkers, limit);
             ++stats.meshLimits[limit];
@@ -942,17 +1027,46 @@ private:
                 return policy ? policy->batchTarget() : 850;
             }, process);
         } else process(shape, faceCount);
-        if (!success) {
-            result_.complete = false;
-            result_.warnings.append("零件网格生成未正常完成，已逐面检查显示结果。");
-        }
+        part.failedBatch = !success;
         TopTools_MapOfShape omitted;
+        QElapsedTimer sincePreview;
+        qint64 previewNs = 0;
+        int inspected = 0, lastRecovered = -1;
         for (; faces.More(); faces.Next()) {
             const auto& face = TopoDS::Face(faces.Current());
             indicator_.check();
+            ++inspected;
             if (triangulated(face) || omitted.Contains(face)) continue;
+            if (staging_) {
+                if (!sincePreview.isValid()) {
+                    staging_->flush(); // finish all other pending parts before the slow tail
+                    sincePreview.start();
+                }
+                if (progress_ && sinceUpdate_.elapsed() >= 500) {
+                    progress_(QStringLiteral("正在逐面补充显示网格… 已检查 %1 / %2 个面")
+                        .arg(inspected - 1).arg(faceCount));
+                    sinceUpdate_.restart();
+                }
+                if (sincePreview.elapsed() >= 1500 && previewRoom() && lastRecovered != recovered_) {
+                    QElapsedTimer copy;
+                    copy.start();
+                    // A recovered sheet has no display permission until validSheet below.
+                    staging_->update(shape,true,[&](const TopoDS_Shape& item) {
+                        return !result_.recovery || (!preview_.uncertain
+                            && !preview_.sheets.Contains(PreviewGeometry::key(item)));
+                    });
+                    staging_->flush();
+                    previewNs += copy.nsecsElapsed();
+                    lastRecovered = recovered_;
+                    sincePreview.restart();
+                }
+            }
+            ++stats.retryFaces;
+            QElapsedTimer retry;
+            retry.start();
             if (retryFace(face)) { ++recovered_; ++stats.recovered; }
             else omitted.Add(face);
+            stats.retryNs += retry.nsecsElapsed();
         }
         for (faces.ReInit(); faces.More(); faces.Next()) {
             const auto& face = TopoDS::Face(faces.Current());
@@ -970,9 +1084,10 @@ private:
             }
         }
         stats.omitted += omitted.Extent();
-        result_.stepTimings.meshNs += timer.nsecsElapsed();
+        stats.meshNs += timer.nsecsElapsed() - previewNs;
+        stats.previewCopyNs += previewNs;
         if (omitted.IsEmpty()) return shape;
-        result_.complete = false;
+        part.omitted = true;
         omitted_ += omitted.Extent();
         return displayedGeometry(shape, omitted);
     }
@@ -986,6 +1101,8 @@ private:
     Handle(XCAFDoc_ColorTool) colors_;
     QSet<QString> path_;
     QMap<QString, Prepared> prepared_;
+    StepPreviewPlan* staging_ = nullptr;
+    int sourceOrdinal_ = 0;
     int visited_ = 0, recovered_ = 0, omitted_ = 0, empty_ = 0;
 };
 
@@ -993,7 +1110,8 @@ private:
 
 ImportResult importStep(const QString& path, quint64 generation,
                         const std::function<bool()>& cancelled,
-                        const std::function<void(QString)>& progress, ImportPolicy* policy) {
+                        const std::function<void(QString)>& progress, ImportPolicy* policy,
+                        const StepPreviewSink* sink) {
     try {
         primeImportCpu();
         Handle(BreakIndicator) indicator = new BreakIndicator(cancelled, policy);
@@ -1124,6 +1242,18 @@ ImportResult importStep(const QString& path, quint64 generation,
             if (pass && (roots!=originalRoots || result->sourceUnit!=originalUnit)) throw UnsafeTopology{};
             times.entities = step.StepModel()->NbEntities();
             large = times.entities >= 200000;
+            const auto transferEstimate = (128ull << 20) + quint64(times.entities) * 256;
+            if (large && !pass && sink && sink->publish &&
+                (!policy || (policy->allowPreview() && policy->room() >= transferEstimate + (192ull << 20)))) {
+                stage("正在准备 STEP 轮廓…");
+                phase.start();
+                const auto outline = stepOutline(step, result->contextToMm, generation, [&] {
+                    return (cancelled && cancelled()) || (policy && policy->stopped());
+                });
+                times.outlineNs = phase.nsecsElapsed();
+                indicator->check();
+                if (outline) sink->publish(outline);
+            }
             // Skip only passes with no matching typed entity. Keep the STEP
             // kernel's precision, wire repair, pcurve and same-parameter rules.
             times.shuo = features.shuo;
@@ -1136,7 +1266,7 @@ ImportResult importStep(const QString& path, quint64 generation,
             times.readNs = timer.nsecsElapsed();
             times.readCpuNs = processCpuNs() - cpu;
             stage("正在转换到毫米…");
-            indicator->gate("转换 STEP", (128ull << 20) + quint64(step.StepModel()->NbEntities()) * 256);
+            indicator->gate("转换 STEP", transferEstimate);
             timer.start();
             cpu = processCpuNs();
             result->xde = std::make_shared<XdeStorage>();
@@ -1216,7 +1346,10 @@ ImportResult importStep(const QString& path, quint64 generation,
         indicator->gate("提取装配", 128ull << 20);
         timer.start();
         cpu = processCpuNs();
-        Walker(*result, preview, *indicator, large, progress).run();
+        Walker(*result, preview, *indicator, large, progress).run(sink);
+#ifdef Q_OS_WIN
+        times.afterMesh = systemMemory();
+#endif
         if (result->recovery) {
             phase.start();
             indicator->gate("核对源文件", 8ull << 20);
@@ -1239,6 +1372,8 @@ ImportResult importStep(const QString& path, quint64 generation,
         if (policy) {
             times.preflightNs = policy->preflightNs;
             times.pausedMs = policy->waitedMs;
+            times.sourceEstimate = policy->sourceEstimate;
+            times.reducedForPressure = policy->reduced();
         }
         return {std::move(result), {}};
     } catch (const UnsafeTopology&) {

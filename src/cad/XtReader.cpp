@@ -174,7 +174,7 @@ class Reader {
 public:
     explicit Reader(const std::function<bool()>& cancelled) : cancelled_(cancelled) {}
 
-    Nodes read(QByteArray& bytes) {
+    Nodes read(std::span<char> bytes) {
         checkpoint();
         limit(bytes.size() <= MaxBytes);
         const auto schema = header(bytes);
@@ -219,7 +219,9 @@ public:
             for (char code : spec.fields) size += width(code);
             limit(size <= remaining_);
             remaining_ -= size;
-            require(count <= int(input_.size()) * (spec.array == 'c' ? 9 : 1));
+            // A string escape can represent nine spaces. The expanded
+            // bound for a 500 MiB input exceeds even unsigned 32-bit range.
+            require(quint64(count) <= quint64(input_.size()) * (spec.array == 'c' ? 9 : 1));
             node.values.reserve(size);
             for (char code : spec.fields) field(node.values, code);
             if (spec.array == 'c' && count) {
@@ -248,14 +250,14 @@ private:
 
     // Physical line breaks can occur even in a number or a field name.
     // Compact the stream in place, preserving a leading delimiter on each line.
-    QByteArray header(QByteArray& bytes) {
-        const View file(bytes.constData(), bytes.size());
+    QByteArray header(std::span<char> bytes) {
+        const View file(bytes.data(), bytes.size());
         const auto head = file.substr(0, 65536);
         const auto marker = head.find("**END_OF_HEADER");
         const auto start = head.find_first_of("\r\n", marker);
         require(head.starts_with("**") && start != View::npos && head.substr(0, marker).find("**PARASOLID") != View::npos,
                 "未找到有效的 Parasolid X_T 文件头。");
-        QByteArray meta(bytes.constData(), marker);
+        QByteArray meta(bytes.data(), marker);
         meta.replace("\r", "").replace("\n", "");
         auto keyword = [&](QByteArray key) {
             const auto pos = meta.indexOf(";" + key + "=");
@@ -271,7 +273,7 @@ private:
 
         char* data = bytes.data();
         qsizetype out = 0;
-        for (qsizetype i = start; i < bytes.size(); ++i) {
+        for (size_t i = start; i < bytes.size(); ++i) {
             if (i % (1024 * 1024) == 0) checkpoint();
             if (data[i] == '\r' || data[i] == '\n') {
                 while (out && data[out - 1] == ' ') --out;
@@ -510,7 +512,12 @@ int Node::ref(int i) const {
     return int(n);
 }
 
-Nodes decode(QByteArray data, const std::function<bool()>& cancelled) {
+Nodes decodeInPlace(std::span<char> data, const std::function<bool()>& cancelled) {
     return Reader(cancelled).read(data);
+}
+
+Nodes decode(QByteArray data, const std::function<bool()>& cancelled) {
+    limit(data.size() <= MaxBytes); // Check before detaching a shared array.
+    return decodeInPlace({data.data(), size_t(data.size())}, cancelled);
 }
 } // namespace rcv::xt

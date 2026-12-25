@@ -10,6 +10,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QScopeGuard>
+#ifdef Q_OS_MACOS
+#include <sys/mman.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +23,36 @@ namespace {
 using xt::Node;
 
 struct Failure { ImportError code; QString message; };
+
+xt::Nodes readText(QFile& file, qint64 bytes, const std::function<bool()>& stop,
+                   const QElapsedTimer& timer, qint64& ioNs) {
+    const auto read = [&](char* buffer) {
+        for (qint64 offset = 0; offset < bytes;) {
+            if (stop && stop()) throw Failure{ImportError::Cancelled, {}};
+            const auto count = file.read(buffer + offset, std::min<qint64>(bytes - offset, 4ll << 20));
+            if (count <= 0) throw Failure{ImportError::InvalidInput, "X_T 文件读取不完整。"};
+            offset += count;
+        }
+        if (file.error() != QFile::NoError || file.size() != bytes)
+            throw Failure{ImportError::InvalidInput, "X_T 文件读取不完整。"};
+        ioNs = timer.nsecsElapsed();
+        return xt::decodeInPlace({buffer, size_t(bytes)}, stop);
+    };
+#ifdef Q_OS_MACOS
+    // Large malloc buffers may stay charged to phys_footprint long after
+    // free. Unmap this scratch space before building geometry, also on
+    // cancellation. Never map the source file, which may change mid-read.
+    if (bytes >= guardedXtBytes) {
+        void* block = mmap(nullptr, size_t(bytes), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block == MAP_FAILED) throw std::bad_alloc{};
+        const auto release = qScopeGuard([&]{ munmap(block, size_t(bytes)); });
+        return read(static_cast<char*>(block));
+    }
+#endif
+    QByteArray buffer(bytes, Qt::Uninitialized);
+    return read(buffer.data());
+}
+
 void require(bool ok) {
     if (!ok) throw Failure{ImportError::InvalidInput, "X_T 装配或几何引用无效。"};
 }
@@ -218,7 +251,12 @@ private:
             remaining += quint64(d.instances) * instanceBytes(*d.result);
         const auto checkRoom = [&] {
             const auto memory = systemMemory();
-            if ((memory.physical && remaining > memoryRoom(memory)) || systemPressure() == Pressure::Critical)
+            const auto pressure = systemPressure();
+            auto room = memoryRoom(memory);
+#ifdef Q_OS_MACOS
+            if (pressure == Pressure::Warning) room = warningRoom(room);
+#endif
+            if ((memory.physical && remaining > room) || pressure == Pressure::Critical)
                 throw xt::BuildLimit{};
         };
         checkRoom();
@@ -301,14 +339,13 @@ ImportResult importXt(const QString& path, quint64 generation, double factor,
     QFile file(path);
     if (!isLocalPath(path) || !info.isFile() || !file.open(QIODevice::ReadOnly))
         throw Failure{ImportError::InvalidInput, "无法读取本地 X_T 文件。"};
-    if (file.size() > xt::MaxBytes)
-        throw Failure{ImportError::ResourceLimit, "X_T 超过 128 MiB 的预览上限。"};
+    const auto bytes = file.size();
+    if (bytes <= 0) throw Failure{ImportError::InvalidInput, "无法读取 X_T 文件内容。"};
+    if (bytes > xt::MaxBytes)
+        throw Failure{ImportError::ResourceLimit, "X_T 超过 500 MiB 的预览上限。"};
     if (progress) progress("正在读取 X_T 文本和装配索引…");
-    auto buffer = file.read(xt::MaxBytes + 1);
-    if (file.error() != QFile::NoError || buffer.size() != file.size())
-        throw Failure{ImportError::InvalidInput, "X_T 文件读取不完整。"};
-    const auto ioNs = timer.nsecsElapsed();
-    auto data = xt::decode(std::move(buffer), cancelled);
+    qint64 ioNs = 0;
+    auto data = readText(file, bytes, cancelled, timer, ioNs);
     const auto decoded = timer.nsecsElapsed();
     auto doc = std::make_shared<Document>();
     doc->stepTimings.xt.ioNs = ioNs;

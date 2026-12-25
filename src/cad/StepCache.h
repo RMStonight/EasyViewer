@@ -9,7 +9,10 @@
 
 namespace rcv {
 struct Document;
+struct StepPreview;
+struct StepPreviewSink;
 class ImportPolicy;
+enum class CacheFallback;
 
 struct StepCacheEntry {
     QString id, fileName;
@@ -23,6 +26,7 @@ struct StepCacheEntry {
 class StepCache {
 public:
     static constexpr int MaxEntries = 256;
+    static bool acceptsSource(bool xt, qint64 bytes);
     StepCache();
     explicit StepCache(QString directory, qint64 quotaBytes = 2LL << 30);
     bool enabled() const { return enabled_.load(); }
@@ -49,8 +53,10 @@ private:
         qint64 quotaBytes = 0;
     };
     Ticket begin() const;
-    std::shared_ptr<Document> load(const Ticket&, const QByteArray& key, const Stop&, ImportPolicy*, bool xt) const;
-    qint64 save(const Ticket&, const QByteArray& key, const Document&, const Stop&, ImportPolicy*) const;
+    std::shared_ptr<Document> load(const Ticket&, const QByteArray& key, const Stop&, ImportPolicy*,
+                                   bool xt, quint64 generation, const StepPreviewSink*, CacheFallback&) const;
+    qint64 save(const Ticket&, const QByteArray& key, const Document&, const Stop&, ImportPolicy*,
+                const StepPreview*) const;
     bool erase(const QString& id);
     QString directory_;
     qint64 quotaBytes_;

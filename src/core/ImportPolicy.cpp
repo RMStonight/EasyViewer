@@ -15,12 +15,15 @@ namespace rcv {
 using namespace std::chrono_literals;
 static constexpr quint64 MiB = 1ull << 20;
 
-// Internal preview envelope. Zero means outside the supported profile.
-// Include fixed headroom over the observed text decoder and transfer peaks.
+// Guarded source read only. Transfer, meshing and display have separate
+// incremental checks once their actual work sizes are known.
 quint64 StepProfile::forecast(qint64 bytes) const {
-    if (bytes < qint64(64 * MiB) || bytes > qint64(320 * MiB) ||
-        !records || !faces || records > 3200000 || faces > 80000 || splines > 60000)
+    if (bytes < guardedStepBytes || bytes > maxCachedStepSourceBytes || !records || !faces ||
+        records > quint64(bytes) || faces > quint64(bytes) || splines > quint64(bytes))
         return 0;
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+    if (bytes > qint64(320 * MiB) || records > 3200000 || faces > 80000 || splines > 60000) return 0;
+#endif
     return 256 * MiB + std::max(quint64(bytes) * 7,
         records * 640 + faces * 4096 + splines * 4096);
 }
@@ -28,7 +31,7 @@ quint64 StepProfile::forecast(qint64 bytes) const {
 int ImportPolicy::batchTarget() const {
     const auto free = room();
     // Keep most available memory for accumulated triangulations and display.
-    return int(std::clamp<quint64>(free / 12 / bytesPerFace_, 1, 850));
+    return int(std::clamp<quint64>(free / 12 / bytesPerFace_, 1, warning_ ? 256 : 850));
 }
 
 quint64 ImportPolicy::meshEstimate(int faces) const {
@@ -48,6 +51,13 @@ ImportPolicy::Reading ImportPolicy::sample() {
     if (bound_) available = std::min(available, bound_ - std::min(bound_, m.footprint));
     warning_ = level == Pressure::Warning;
     if (warning_) throttle_ = true;
+    // macOS warnings can span the entire import. Charge the extra cushion
+    // once, even on repeated samples, and let each gate check its own cost.
+#ifdef Q_OS_MACOS
+    room_ = warning_ ? warningRoom(available) : available;
+    if (warning_ && room_) reduced_ = true;
+    return {m.physical - m.physical / 4, available, level, false};
+#else
     // A paused conversion retains the entire source graph. When there is
     // ample *additional* room, constrain this phase to 384 MiB of growth
     // from the first warning, as well as the original request ceiling.
@@ -59,6 +69,7 @@ ImportPolicy::Reading ImportPolicy::sample() {
     if (!canFinish) finishing_ = false;
     room_ = available;
     return {m.physical - m.physical / 4, available, level, canFinish};
+#endif
 }
 
 void ImportPolicy::setTransferring(bool active) {
@@ -97,19 +108,24 @@ ImportPolicy::ImportPolicy(MemoryReader m, std::function<Pressure()> pressure, S
 ImportPolicy::~ImportPolicy() = default;
 
 QString ImportPolicy::error() const {
+    if (!detail_.isEmpty() && !stopped()) return detail_;
     auto message = QStringLiteral("%1时内存余量不足、压力持续或无法安全评估，已停止本次打开。").arg(stage_);
+    if (requested_ && requested_ > room())
+        message += QStringLiteral("此阶段预计新增 %1 MiB，当前预算 %2 MiB。")
+            .arg(requested_/MiB + (requested_%MiB != 0)).arg(room()/MiB);
     if (waitedMs)
         message += QStringLiteral("累计等待内存恢复 %1 秒。").arg(waitedMs / 1000., 0, 'f', 1);
     return message + QStringLiteral("请释放内存后重试。");
 }
 
 bool ImportPolicy::pauseIfNeeded() {
-    return !warning_.load() || finishing_ || checkpoint(stage_,0);
+    return !stopped() && (!warning_ || finishing_ || (reduced_ && room()) || checkpoint(stage_,0));
 }
 
 bool ImportPolicy::checkpoint(QString stage, quint64 extra) {
     const auto resume=qScopeGuard([this]{paused_=false;});
     stage_ = std::move(stage);
+    requested_ = extra;
     int stable = 0, safeSamples = 0;
     bool paused = false;
     QElapsedTimer timer;
@@ -126,7 +142,8 @@ bool ImportPolicy::checkpoint(QString stage, quint64 extra) {
                 return true;
             }
         } else safeSamples = 0;
-        if (level == Pressure::Normal && available >= extra) {
+        const auto usable = level == Pressure::Warning ? warningRoom(available) : available;
+        if (usable && usable >= extra) {
             if (!paused || ++stable >= 4) {
                 if (paused) {
                     waitedMs += timer.elapsed();
@@ -149,7 +166,7 @@ bool ImportPolicy::checkpoint(QString stage, quint64 extra) {
         }
         paused = true;
         if (waitedMs + timer.elapsed() >= 30000 ||
-            (available<extra && timer.elapsed()>=10000)) break;
+            (room()<extra && timer.elapsed()>=10000)) break;
         std::this_thread::sleep_for(250ms);
     }
     if (paused) waitedMs += timer.elapsed();
@@ -157,16 +174,30 @@ bool ImportPolicy::checkpoint(QString stage, quint64 extra) {
     return false;
 }
 
-bool ImportPolicy::admit(const QString& path, bool needsProfile) {
-    if (watch_.joinable()) return false;
+bool ImportPolicy::admitSource(const QString& path, bool forceProfile) {
+    if (!watch_.joinable() || stopped() || cancel_()) return false;
     QElapsedTimer timer;
     timer.start();
-    if (!checkpoint("评估 STEP", 64 * MiB)) return false;
+    const auto elapsed = qScopeGuard([&]{preflightNs += timer.nsecsElapsed();});
     const QFileInfo before(path);
     const auto bytes = before.size();
-    quint64 need = 0;
-    if (needsProfile) {
-        if (bytes > qint64(320 * MiB) || memory_().physical < 16 * 1024 * MiB) return false;
+    sourceEstimate = importEstimate(before.suffix(), bytes);
+    if (before.suffix().compare("x_t", Qt::CaseInsensitive) == 0)
+        return checkpoint("读取 X_T", sourceEstimate);
+    if (forceProfile || sourceEstimate > room()) {
+        if (bytes > maxCachedStepSourceBytes
+#ifdef Q_OS_WIN
+            // Keep the Windows RAM floor. The streaming scan does not
+            // allocate the full input, unlike topology recovery (320 MiB).
+            || memory_().physical < 16 * 1024 * MiB
+#elif !defined(Q_OS_MACOS)
+            || bytes > qint64(320 * MiB) || memory_().physical < 16 * 1024 * MiB
+#endif
+        ) {
+            detail_ = checkImportBudget(memory_(), before.suffix(), bytes);
+            return false;
+        }
+        detail_ = QStringLiteral("未能安全评估 STEP 结构，请检查源文件是否完整或在读取时发生变化。");
         report_("正在评估大型 STEP 的内存需求…");
         const auto modified = before.lastModified();
         QFile input(path);
@@ -179,7 +210,7 @@ bool ImportPolicy::admit(const QString& path, bool needsProfile) {
         QByteArray chunk(256 * 1024, Qt::Uninitialized);
         qint64 scanned = 0;
         while (!input.atEnd()) {
-            if (cancel_()) return false;
+            if (stopRequested()) return false;
             if ((scanned % (8 * MiB)) == 0 && !checkpoint("扫描 STEP", 64 * MiB)) return false;
             auto count = input.read(chunk.data(), chunk.size());
             if (count <= 0 || (scanned += count) > bytes) return false;
@@ -197,29 +228,36 @@ bool ImportPolicy::admit(const QString& path, bool needsProfile) {
                         p.faces += word == "ADVANCED_FACE" || word == "FACE_SURFACE";
                         p.splines += word.startsWith("B_SPLINE_SURFACE");
                     } else if (c == ')' && --depth < 0) return false;
-                    if ((c >= 'A' && c <= 'Z') || c == '_') {
-                        if (word.size() < 64) word.append(c);
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+                        if (word.size() < 64) word.append(c >= 'a' ? char(c - 'a' + 'A') : c);
                     } else if (c > ' ') word.resize(0);
                 }
                 prev = c;
             }
         }
         QFileInfo after(path);
-        need = p.forecast(bytes);
-        if (!need || quoted || comment || depth || scanned != bytes || after.size() != bytes ||
+        sourceEstimate = p.forecast(bytes);
+        if (!sourceEstimate || quoted || comment || depth || scanned != bytes || after.size() != bytes ||
             after.lastModified() != modified) return false;
+        detail_.clear();
         report_("正在以低内存方式读取 STEP…");
     }
-    if (!checkpoint("读取 STEP", need)) return false;
+    return checkpoint("读取 STEP", sourceEstimate);
+}
+
+bool ImportPolicy::begin() {
+    if (watch_.joinable()) return false;
+    QElapsedTimer timer;
+    timer.start();
+    if (!checkpoint("评估模型", 64 * MiB)) return false;
     const auto m = memory_();
     const auto available = memoryRoom(m);
-    if (!available || available < need ||
-        (!needsProfile && !checkImportBudget(m, before.suffix(), bytes).isEmpty())) {
+    if (available < 64 * MiB) {
         failed_ = true;
         return false;
     }
     bound_ = m.footprint + available;
-    room_ = available;
+    if (!checkpoint("核对模型", 64 * MiB)) return false;
     preflightNs = timer.nsecsElapsed();
     // Only sample independent system counters here. OCCT callbacks read the latch.
     watch_ = std::jthread([this](std::stop_token token) {
@@ -227,7 +265,8 @@ bool ImportPolicy::admit(const QString& path, bool needsProfile) {
         std::condition_variable_any delay;
         while (!token.stop_requested() && !failed_) {
             const auto reading = sample();
-            const bool activeWarning = reading.level == Pressure::Warning && !paused_;
+            const bool activeWarning = reading.level == Pressure::Warning && !paused_
+                && !warningRoom(reading.room);
             warnings = activeWarning ? warnings + 1 : 0;
             // Do not count time spent safely finishing the transfer against
             // the next phase's shorter deadline while it reaches its gate.

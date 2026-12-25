@@ -31,6 +31,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QScreen>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QToolBar>
 #include <array>
@@ -138,20 +139,23 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     assemblyDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     assemblyDock_->setFeatures(QDockWidget::DockWidgetClosable);
     assembly_ = new AssemblyPanel;
-    assemblyDock_->setWidget(assembly_);
+    trees_ = new QStackedWidget;
+    trees_->addWidget(assembly_);
+    assemblyDock_->setWidget(trees_);
     addDockWidget(Qt::LeftDockWidgetArea,assemblyDock_);
     assemblyDock_->hide();
     view->addAction(assemblyDock_->toggleViewAction());
     auto* parts = menuBar()->addMenu(tr("零件"));
-    parts->addAction(tr("定位选中"), Qt::SHIFT | Qt::Key_F, assembly_, &AssemblyPanel::focusSelected);
-    parts->addAction(tr("隐藏选中"), Qt::Key_H, assembly_, &AssemblyPanel::hideSelected);
-    auto* isolate = parts->addAction(tr("隔离"), Qt::Key_I, assembly_, &AssemblyPanel::isolate);
-    parts->addAction(tr("恢复隔离"), Qt::SHIFT | Qt::Key_I, assembly_, &AssemblyPanel::restoreIsolation);
-    parts->addAction(tr("显示全部"), assembly_, &AssemblyPanel::showAll);
-    parts->addAction(tr("切换临时透明"), assembly_, &AssemblyPanel::toggleTransparent);
+    focusPart_ = parts->addAction(tr("定位选中"), Qt::SHIFT | Qt::Key_F, assembly_, &AssemblyPanel::focusSelected);
+    parts->addAction(tr("隐藏选中"), Qt::Key_H, this, [this]{ currentTree()->hideSelected(); });
+    auto* isolate = parts->addAction(tr("隔离"), Qt::Key_I, this, [this]{ currentTree()->isolate(); });
+    parts->addAction(tr("恢复隔离"), Qt::SHIFT | Qt::Key_I, this, [this]{ currentTree()->restoreIsolation(); });
+    parts->addAction(tr("显示全部"), this, [this]{ currentTree()->showAll(); });
+    transparentPart_ = parts->addAction(tr("切换临时透明"), assembly_, &AssemblyPanel::toggleTransparent);
     bar->addSeparator();
     bar->addAction(isolate);
     connect(assembly_, &AssemblyPanel::selectionRequested, this, [this](const QSet<int>& nodes, bool userPick){
+        if (preview_) return;
         if (measure_->active() && measure_->mode() != MeasureMode::Bounds) {
             if (userPick && nodes.size() == 1 && measure_->mode() == MeasureMode::Minimum &&
                 viewport_->pickType() == TopAbs_SOLID) {
@@ -167,6 +171,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     });
     connect(assembly_, &AssemblyPanel::focusRequested, viewport_, &Viewport::focusNodes);
     connect(assembly_, &AssemblyPanel::displayChanged, this, [this]{
+        if (preview_) return;
         viewport_->applyDisplay(assembly_->hidden(),assembly_->transparent());
         measure_->onHidden(assembly_->hidden());
     });
@@ -174,6 +179,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         statusBar()->showMessage(text,4000);
     });
     connect(viewport_, &Viewport::selectionChanged, this, [this]{
+        if (preview_) return;
         const auto nodes = viewport_->selectedNodes();
         if (!fromTree_) assembly_->selectFromView(nodes);
         if (!changingPickType_ && (!measure_->active() || measure_->mode() == MeasureMode::Bounds))
@@ -196,7 +202,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     action->setShortcut(Qt::Key_M);
     auto* measuring = menuBar()->addMenu(tr("测量"));
     measuring->addAction(action);
-    auto* select = createModeButton(bar);
+    auto* select = selectButton_ = createModeButton(bar);
     select->setObjectName("selectButton");
     select->setText(tr("选择"));
     select->setToolTip(tr("选择单个实体或结构，按住 %1 可多选。右键可隐藏或设置透明，右键拖动平移。").arg(multiSelectKey));
@@ -209,6 +215,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     // An accessibility toggle updates the button and QAction check marks
     // without firing QAction::triggered. Keep the dock in sync in that case.
     connect(measureButton, &QToolButton::toggled, this, [this](bool checked) {
+        if (preview_) return;
         if (checked == measureDock_->isHidden()) measureDock_->setVisible(checked);
     });
     connect(select, &QToolButton::toggled, this, [this,select](bool checked){
@@ -216,6 +223,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         else if (!measureDock_->isVisible()) select->setChecked(true);
     });
     connect(measureDock_, &QDockWidget::visibilityChanged, this, [this,select](bool shown){
+        if (shown && preview_) { measureDock_->hide(); return; }
         // A minimized main window may temporarily obscure the dock.
         if (isMinimized()) return;
         select->setChecked(!shown);
@@ -246,6 +254,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         statusBar()->showMessage(text,4000);
     });
     connect(viewport_, &Viewport::measurementPicked, this, [this]{
+        if (preview_) return;
         auto p = viewport_->hovered();
         if (p.valid()) measure_->acceptPick(p);
         else if (isGuide(measure_->pointSource()))
@@ -268,7 +277,7 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     connect(assembly_, &AssemblyPanel::displayChanged, selectionMenu, &QMenu::hide);
     connect(measureDock_, &QDockWidget::visibilityChanged, selectionMenu, &QMenu::hide);
     connect(viewport_, &Viewport::selectionMenuRequested, this, [this,selectionMenu,transparent](QPoint pos){
-        if (measure_->active() || viewport_->clipped()) return;
+        if (preview_ || measure_->active() || viewport_->clipped()) return;
         const auto selected = viewport_->selectedNodes();
         if (selected.isEmpty() || selected != assembly_->selectedLeaves()) return;
         transparent->setText(assembly_->transparent().contains(selected) ? tr("取消透明") : tr("透明"));
@@ -304,6 +313,18 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     stepStats_ = help->addAction(tr("模型加载统计…"), this, &MainWindow::showStepStats);
     stepStats_->setObjectName("stepStats");
     connect(viewport_, &Viewport::sceneSubmitted, this, [this](qint64 elapsed){ submitNs_ = elapsed; });
+    connect(viewport_, &Viewport::previewFrameDrawn, this, [this](quint64 generation) {
+        if (!preview_ || preview_->frame->generation != generation) return;
+        const auto& frame = *preview_->frame;
+        const bool outline = frame.stage == StepPreview::Stage::Outline;
+        const auto elapsed = preview_->request.nsecsElapsed();
+        if (!preview_->firstNs) preview_->firstNs = elapsed;
+        if (!outline && !preview_->shadedNs) preview_->shadedNs = elapsed;
+        emit previewDrawn(generation,frame.ready,int(frame.meshes.size()),outline,frame.stage == StepPreview::Stage::Cache);
+    });
+    connect(viewport_, &Viewport::previewFailed, this, [this](quint64 generation) {
+        if (preview_ && preview_->frame->generation == generation) endPreview(false);
+    });
     selection_ = new QLabel;
     selection_->setObjectName("selectionInfo");
     selection_->setTextFormat(Qt::PlainText);
@@ -368,6 +389,10 @@ void MainWindow::updateMeasurementInputs() {
 }
 
 void MainWindow::updateSelection() {
+    if (preview_) {
+        selection_->setText(tr("预览中，可旋转或缩放。几何核验后可测量。"));
+        return;
+    }
     const auto selected = viewport_->selected();
     const auto hover = viewport_->hovered();
     const bool preview = hover.valid() && (!selected.valid() || hover.node != selected.node
@@ -453,6 +478,94 @@ void MainWindow::changeXtUnit() {
 bool MainWindow::loading() const { return windows_->busy(); }
 void MainWindow::cancelLoad() { windows_->cancel(); }
 
+AssemblyPanel* MainWindow::currentTree() const {
+    return preview_ ? previewPanel_ : assembly_;
+}
+
+void MainWindow::showPreview(StepPreviewPtr frame, const QString& name, QElapsedTimer timer) {
+    // The real model, selection and measure session remain untouched until
+    // setDocument succeeds. Only the provisional panel knows these indices.
+    if (!viewport_->showPreview(*frame)) { endPreview(false); return; }
+    if (!previewPanel_) {
+        previewPanel_ = new AssemblyPanel;
+        previewPanel_->setObjectName("previewAssembly");
+        trees_->addWidget(previewPanel_);
+        connect(previewPanel_, &AssemblyPanel::displayChanged, this, [this]{
+            if (preview_) viewport_->setPreviewHidden(previewPanel_->hidden());
+        });
+        connect(previewPanel_, &AssemblyPanel::prioritize, this, [this](int row) {
+            if (preview_ && preview_->frame->stage == StepPreview::Stage::Mesh)
+                windows_->prioritize(this,row);
+        });
+        connect(previewPanel_, &AssemblyPanel::hint, this, [this](const QString& text){
+            if (preview_) statusBar()->showMessage(text,4000);
+        });
+    }
+    if (!preview_) {
+        auto* measure = measureDock_->toggleViewAction();
+        auto* clip = clip_->toggleViewAction();
+        preview_.emplace(PreviewUi{frame, timer, 0, 0, windowTitle(), info_->text(), info_->toolTip(),
+                                   measure->toolTip(), clip->toolTip(), assemblyDock_->isHidden()});
+        const auto hint = tr("预览期间不可测量、剖切或导出。请等待原始几何核验。");
+        for (auto* action : {measure,clip}) {
+            action->setEnabled(false);
+            action->setToolTip(hint);
+        }
+        focusPart_->setEnabled(false);
+        transparentPart_->setEnabled(false);
+        selectButton_->setEnabled(false);
+        if (auto* menu = findChild<QMenu*>("selectionMenu")) menu->hide();
+        setWindowTitle(tr("%1 — 加载预览 — EasyViewer").arg(name));
+        showWindow_->setText(QString(windowTitle()).replace("&","&&"));
+        info_->setToolTip(hint);
+        trees_->setCurrentWidget(previewPanel_);
+        if (assemblyDock_->isHidden()) {
+            assemblyDock_->show();
+            resizeDocks({assemblyDock_},{250},Qt::Horizontal);
+        }
+        updateActions();
+        updateSelection();
+    }
+    preview_->frame = frame;
+    previewPanel_->setPreview(frame);
+    const auto type = frame->stage == StepPreview::Stage::Outline ? tr("轮廓预览")
+        : frame->stage == StepPreview::Stage::Cache ? tr("缓存预览") : tr("着色预览");
+    info_->setText(tr("%1 · %2/%3 个定义已有图形 · 暂不可测量")
+                       .arg(type).arg(frame->ready).arg(frame->meshes.size()));
+}
+
+void MainWindow::endPreview(bool installed) {
+    if (!preview_) return;
+    if (installed) {
+        assembly_->adoptPreviewState(*previewPanel_);
+        if (!assembly_->hidden().isEmpty()) {
+            viewport_->applyDisplay(assembly_->hidden(),{});
+            measure_->onHidden(assembly_->hidden());
+        }
+    } else {
+        viewport_->clearPreview();
+        setWindowTitle(preview_->title);
+        showWindow_->setText(QString(windowTitle()).replace("&","&&"));
+        info_->setText(preview_->info);
+        info_->setToolTip(preview_->tooltip);
+        auto* measure = measureDock_->toggleViewAction();
+        auto* clip = clip_->toggleViewAction();
+        measure->setEnabled(viewport_->document()->canMeasure());
+        measure->setToolTip(preview_->measureTip);
+        clip->setEnabled(viewport_->document()->complete);
+        clip->setToolTip(preview_->clipTip);
+        assemblyDock_->setVisible(!preview_->treeHidden);
+    }
+    trees_->setCurrentWidget(assembly_);
+    previewPanel_->setDocument({});
+    preview_.reset();
+    focusPart_->setEnabled(true);
+    transparentPart_->setEnabled(true);
+    selectButton_->setEnabled(true);
+    updateActions();
+    updateSelection();
+}
+
 void MainWindow::showStepStats() {
     const auto doc = viewport_->document();
     if (!doc || !doc->generation || (doc->sourceFormat != "STEP" && doc->sourceFormat != "X_T")) return;
@@ -461,13 +574,18 @@ void MainWindow::showStepStats() {
     const auto ms = [](qint64 ns){ return QString::number(ns / 1.e6, 'f', 1); };
     const auto source = t.reused ? tr("当前会话复用") : t.diskHit ? tr("本地缓存命中") : tr("解析原文件");
     QMessageBox report(QMessageBox::Information, tr("%1 加载统计").arg(doc->sourceFormat),
-        firstFrameNs_ ? tr("%1 · 首帧 %2 秒").arg(source,QString::number(firstFrameNs_ / 1.e9,'f',2)) : source,
+        firstFrameNs_ ? tr("%1 · 正式首帧 %2 秒").arg(source,QString::number(firstFrameNs_ / 1.e9,'f',2)) : source,
         QMessageBox::Ok, this);
     report.setObjectName("stepStatsReport");
     report.setOption(QMessageBox::Option::DontUseNativeDialog);
     report.setTextFormat(Qt::PlainText);
     QStringList rows;
+    if (previewNs_) rows << tr("可交互预览 %1 ms").arg(ms(previewNs_));
+    if (shadedPreviewNs_) rows << tr("着色预览 %1 ms").arg(ms(shadedPreviewNs_));
+    if (t.outlineNs) rows << tr("轮廓准备 %1 ms（已计入读取）").arg(ms(t.outlineNs));
     if (t.preflightNs) rows << tr("内存预检 %1 ms").arg(ms(t.preflightNs));
+    if (t.sourceEstimate)
+        rows << tr("源文件读取预算 %1 MiB（估算新增量）").arg((t.sourceEstimate + 1048575) >> 20);
     if (!step) {
         rows << tr("源单位 %1").arg(doc->sourceUnit);
         if (t.readNs) {
@@ -483,8 +601,15 @@ void MainWindow::showStepStats() {
     rows << tr("内容校验 %1 ms　显示提交 %2 ms").arg(ms(t.fingerprintNs),ms(submitNs_));
     if (t.cacheReadNs || t.cacheWriteNs) {
         rows << tr("缓存读取 %1 ms　写入 %2 ms").arg(ms(t.cacheReadNs),ms(t.cacheWriteNs));
+        if (t.cacheFallback == CacheFallback::Budget)
+            rows << tr("读取缓存的内存余量不足，已保留缓存并读取源文件。");
+        if (t.cacheFallback == CacheFallback::Unreadable)
+            rows << (t.cacheBytes ? tr("旧缓存未能还原，已从源文件重新生成缓存。")
+                                 : tr("旧缓存未能还原，本次从源文件读取。"));
         if (t.cacheWriteNs && !t.cacheBytes) rows << tr("本次未写入缓存，原文件仍可正常使用。");
     }
+    if (t.reducedForPressure)
+        rows << tr("系统出现内存警告，已按可用余量限制并行和预览。");
     if (step) rows << tr("累计内存等待 %1 ms（已计入首帧用时）").arg(t.pausedMs);
     if (t.limitedTransfer)
         rows << tr("转换时出现内存压力，已限制内存增量并下调后续并行度。");
@@ -502,16 +627,21 @@ void MainWindow::showStepStats() {
             tr("初读 %1　隔离 %2　重读 %3　记录与单位 %4").arg(ms(t.parseNs),ms(t.isolateNs),ms(t.reparseNs),ms(t.validationNs)),
             tr("内核转换 %1　追溯来源 %2　释放会话 %3").arg(ms(t.convertNs),ms(t.bindNs),ms(t.releaseNs)),
             tr("拓扑 %1　范围 %2　实例色 %3").arg(ms(t.topologyNs),ms(t.boundsNs),ms(t.styleNs)),
+            tr("预览装配扫描 %1　显示数据提取 %2").arg(ms(t.previewScanNs),ms(t.previewCopyNs)),
             tr("测量权限 %1　源文件复核 %2").arg(ms(t.permissionNs),ms(t.verifyNs)),
+            tr("首轮剖分 %1　逐面重试 %2　未完成批次 %3").arg(ms(t.initialMeshNs),ms(t.retryNs)).arg(t.failedBatches),
+            tr("重试 %1 面（含二次尝试 %2 面）　恢复 %3 面　排除 %4 面")
+                .arg(t.retryFaces).arg(t.secondAttempts).arg(t.recovered).arg(t.omitted),
             tr("进程 CPU 用时（含并行线程）"),
             tr("读取 %1　转换 %2　装配含网格 %3").arg(ms(t.readCpuNs),ms(t.transferCpuNs),ms(t.prepareCpuNs)),
             tr("各批次的线程上限及批次数"),
             tr("拓扑　%1").arg(limits(t.checkLimits)),
             tr("网格　%1").arg(limits(t.meshLimits)),
-            tr("准备显示耗时最长的零件定义（按处理顺序编号）")};
+            tr("准备显示耗时最长的零件定义（按源装配顺序编号）")};
         for (const auto& d : t.slowest)
-            details << tr("#%1　%2 面　总计 %3　拓扑 %4　网格 %5")
-                .arg(d.ordinal).arg(d.faces).arg(ms(d.totalNs),ms(d.checkNs),ms(d.meshNs));
+            details << tr("#%1　%2 面　总计 %3　拓扑 %4　网格 %5（首轮 %6　重试 %7 面耗时 %8　排除 %9 面）")
+                .arg(d.ordinal).arg(d.faces).arg(ms(d.totalNs),ms(d.checkNs),ms(d.meshNs),ms(d.initialMeshNs))
+                .arg(d.retryFaces).arg(ms(d.retryNs)).arg(d.omitted);
         if (t.convertPeakBytes && t.convertRssPeakBytes) {
             const auto mib = [](quint64 bytes){ return QString::number(bytes / 1048576., 'f', 1); };
 #ifdef Q_OS_WIN
@@ -605,7 +735,7 @@ void MainWindow::showOpenErrors(const QStringList& errors) {
 
 void MainWindow::updateActions() {
     const auto doc = viewport_->document();
-    stepStats_->setEnabled(doc && doc->generation && (doc->sourceFormat == "STEP" || doc->sourceFormat == "X_T"));
+    stepStats_->setEnabled(!preview_ && doc && doc->generation && (doc->sourceFormat == "STEP" || doc->sourceFormat == "X_T"));
     screenshot_->setEnabled(!loading());
     reload_->setEnabled(!sourcePath_.isEmpty() && !loading());
     changeXtUnit_->setEnabled(changeXtUnit_->isVisible() && reload_->isEnabled());
@@ -718,6 +848,8 @@ bool MainWindow::confirmEndSession(bool closing) {
 
 bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     if (!viewport_->setDocument(doc)) return false;
+    previewNs_ = preview_ ? preview_->firstNs : 0;
+    shadedPreviewNs_ = preview_ ? preview_->shadedNs : 0;
     sourcePath_ = source;
     clip_->setBounds(doc->bounds);
     clip_->toggleViewAction()->setEnabled(doc->complete);
@@ -734,6 +866,7 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     QElapsedTimer treeTimer;
     treeTimer.start();
     assembly_->setDocument(doc);
+    if (preview_) endPreview(true);
     treeSetupNs_ = treeTimer.nsecsElapsed();
     if (doc->generation && !assemblyDock_->isVisible()) {
         assemblyDock_->show();

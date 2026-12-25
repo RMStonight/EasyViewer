@@ -19,6 +19,15 @@ quint64 memoryRoom(const MemorySample& memory) {
     return std::min(memory.available - std::min(memory.available, reserve),
                     cap - std::min(memory.footprint, cap));
 }
+
+quint64 warningRoom(quint64 room) {
+#ifdef Q_OS_MACOS
+    return room - std::min(room, warningHeadroom);
+#else
+    Q_UNUSED(room);
+    return 0;
+#endif
+}
 namespace {
 constexpr quint64 MiB = 1024 * 1024;
 thread_local ImportCpuWindow cpuWindow;
@@ -151,7 +160,10 @@ int xtThreadBudget(int jobs, quint64 serialBytes, int activeWorkers, const Memor
                    Pressure pressure, int cpus, int ceiling) {
     if (jobs <= 0 || pressure == Pressure::Critical) return 0;
     if (!memory.physical || memory.available > memory.physical) return 1;
-    const auto room = memoryRoom(memory);
+    auto room = memoryRoom(memory);
+#ifdef Q_OS_MACOS
+    if (pressure == Pressure::Warning) room = warningRoom(room);
+#endif
     if (!room || serialBytes > room) return 0;
     if (!serialBytes || pressure != Pressure::Normal) return 1;
     // Charge a full heavy job per slot, including unsettled allocations of
@@ -178,17 +190,31 @@ int xtThreadBudget(int jobs, quint64 serialBytes, int activeWorkers) {
     return limit;
 }
 
-QString checkImportBudget(const MemorySample& memory, const QString& extension, qint64 bytes) {
+quint64 importEstimate(const QString& extension, qint64 bytes) {
     // STEP/IGES require both native topology and display geometry. Mesh
     // sources still expand into doubles, selection data and GPU buffers.
     const auto suffix = extension.toLower();
     const auto factor = suffix == "stl" ? 7 : suffix == "glb" ? 10 : suffix == "x_t" ? 24 : 16;
-    return check(memory, add(96 * MiB, bytes, factor), QStringLiteral("读取"));
+    auto estimate = add(96 * MiB, bytes, factor);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    // The X_T decoder holds one text buffer, at most 32M doubles and
+    // 2M nodes. Budget 768 MiB for tables, including hash growth. Later
+    // geometry jobs recheck memory after releasing the text buffer.
+    if (suffix == "x_t") estimate = std::min(estimate, add((96 + 768) * MiB, bytes, 1));
+#endif
+    return estimate;
 }
 
-QString checkDisplayBudget(const MemorySample& memory, qint64 triangles, qint64 faces, qint64 occurrences) {
+QString checkImportBudget(const MemorySample& memory, const QString& extension, qint64 bytes) {
+    return check(memory, importEstimate(extension, bytes), QStringLiteral("读取"));
+}
+
+QString checkDisplayBudget(const MemorySample& memory, qint64 triangles, qint64 faces, qint64 occurrences,
+                           Pressure pressure) {
+    if (pressure != Pressure::Normal && (pressure != Pressure::Warning || !warningRoom(memoryRoom(memory))))
+        return QStringLiteral("显示前内存压力过高或无法评估，已停止本次打开。");
     // The parser's allocation is already reflected in this second sample.
-    auto cost = add(64 * MiB, triangles, 112);
+    auto cost = add(64 * MiB + (pressure == Pressure::Warning ? warningHeadroom : 0), triangles, 112);
     cost = add(cost, faces, 1024);
     cost = add(cost, occurrences, 16384);
     return check(memory, cost, QStringLiteral("显示"));

@@ -383,6 +383,7 @@ void checkLocalTool(MainWindow& window) {
     QTest::qWait(100);
     struct Candidate { double span; gp_Pnt midpoint; };
     QVector<Candidate> candidates;
+    QVector<Candidate> alternatives;
     for (const auto& node : doc->nodes) {
         if (node.shape.IsNull() || doc->stepAccess(node) == StepAccess::Preview) continue;
         Candidate best{};
@@ -393,16 +394,24 @@ void checkLocalTool(MainWindow& window) {
             const auto other = TopExp::LastVertex(edge);
             if (vertex.IsNull() || other.IsNull()) continue;
             const double span = BRep_Tool::Pnt(vertex).SquareDistance(BRep_Tool::Pnt(other));
-            if (span > best.span)
-                if (const auto middle = segmentMidpoint(edge)) best = {span,*middle};
+            if (span <= 0. || (span <= best.span && alternatives.size() >= 64)) continue;
+            if (const auto middle = segmentMidpoint(edge)) {
+                if (span > best.span) best = {span,*middle};
+                if (alternatives.size() < 64) alternatives.append(Candidate{span,*middle});
+            }
         }
         if (best.span > 0.) candidates.append(best);
     }
     std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b){return a.span>b.span;});
+    // A part's longest edge may be occluded. Keep the original probes first.
+    candidates.append(alternatives);
+    QVector<QPoint> tried;
     int attempts = 0;
     for (const auto& candidate : std::as_const(candidates)) {
         const auto point = v->project(candidate.midpoint);
         if (!v->rect().contains(point.toPoint()) || v->navigationLayout().contains(point)) continue;
+        if (tried.contains(point.toPoint())) continue;
+        tried.append(point.toPoint());
         ++attempts;
         mouse(v, QEvent::MouseButtonPress, point, Qt::LeftButton);
         mouse(v, QEvent::MouseButtonRelease, point, Qt::LeftButton);
@@ -468,7 +477,9 @@ void reportTimings(const StepTimings& t) {
     QJsonArray slow;
     for (const auto& s : t.slowest)
         slow.append(QJsonObject{{"ordinal",s.ordinal},{"faces",s.faces},{"totalMs",ms(s.totalNs)},
-                               {"meshMs",ms(s.meshNs)},{"checkMs",ms(s.checkNs)}});
+                               {"meshMs",ms(s.meshNs)},{"checkMs",ms(s.checkNs)},
+                               {"initialMeshMs",ms(s.initialMeshNs)},{"retryMs",ms(s.retryNs)},
+                               {"retryFaces",s.retryFaces},{"omitted",s.omitted}});
 #ifdef Q_OS_WIN
     if (!t.diskHit && !t.reused && t.convertNs) {
         const auto snapshot = [](const char* event, const MemorySample& m) {
@@ -486,9 +497,12 @@ void reportTimings(const StepTimings& t) {
         snapshot("afterTransfer", t.transferEnd);
         snapshot("beforeRelease", t.releaseStart);
         snapshot("afterRelease", t.releaseEnd);
+        snapshot("afterMesh", t.afterMesh);
     }
 #endif
     report({{"event","stepStages"},{"preflightMs",ms(t.preflightNs)},
+            {"outlineMs",ms(t.outlineNs)},
+            {"previewScanMs",ms(t.previewScanNs)},{"previewCopyMs",ms(t.previewCopyNs)},
 #ifndef Q_OS_WIN
             {"preTransferFootprintBytes",qint64(t.preTransferFootprintBytes)},
             {"convertFootprintBytes",qint64(t.convertFootprintBytes)},
@@ -501,6 +515,8 @@ void reportTimings(const StepTimings& t) {
             {"bindMs",ms(t.bindNs)},{"releaseMs",ms(t.releaseNs)},{"topologyMs",ms(t.topologyNs)},
             {"boundsMs",ms(t.boundsNs)},{"instanceColorMs",ms(t.styleNs)},{"permissionMs",ms(t.permissionNs)},
             {"verifyMs",ms(t.verifyNs)},
+            {"initialMeshMs",ms(t.initialMeshNs)},{"retryMs",ms(t.retryNs)},{"retryFaces",t.retryFaces},
+            {"secondAttempts",t.secondAttempts},{"failedBatches",t.failedBatches},
             {"checkWorkers",t.checkWorkers},{"meshWorkers",t.meshWorkers},{"serialBatches",t.meshLimits.value(1)},
             {"dualBatches",t.meshLimits.value(2)},{"quadBatches",t.meshLimits.value(4)},
             {"checkLimits",limits(t.checkLimits)},{"meshLimits",limits(t.meshLimits)},{"minBatchRoom",qint64(t.minRoom)},
@@ -513,6 +529,17 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
     QEventLoop loop;
     QElapsedTimer timer;
     qint64 ais = -1, installed = -1, firstFrame = -1;
+    int previewFrames = 0, coverage = 0;
+    QObject::connect(&w, &MainWindow::previewDrawn, &loop,
+        [&](quint64, int ready, int total, bool outline, bool cache) {
+            if (!privateModel) return;
+            ++previewFrames;
+            // Do not collapse outline, partial shading and final model into
+            // a single first-frame number. Never emit occurrence identities.
+            if (!outline) coverage = std::max(coverage,ready);
+            report({{"event","previewFrame"},{"elapsedMs",ms(timer.nsecsElapsed())},
+                    {"outline",outline},{"cache",cache},{"ready",ready},{"definitions",total}});
+        });
     QObject::connect(v, &Viewport::sceneSubmitted, &loop, [&](qint64 elapsed) { ais = elapsed; });
     QObject::connect(&w, &MainWindow::opened, &loop, [&] { installed = timer.nsecsElapsed(); });
     QObject::connect(&w, &MainWindow::openFailed, &loop, [&] { loop.exit(1); });
@@ -580,7 +607,13 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
                 {"indexMs",ms(view.indexNs)},{"deferred",view.deferred},{"indexed",view.indexed},
                 {"firstDrawMs",ms(view.firstDrawNs)}});
         return {{"beforeRelease", qint64(t.beforeRelease)}, {"afterRelease", qint64(t.afterRelease)},
+                {"previewFrames",previewFrames},{"previewDefinitions",coverage},
+                {"previewMs",w.previewNs() ? QJsonValue(ms(w.previewNs())) : QJsonValue(QJsonValue::Null)},
+                {"shadedPreviewMs",w.shadedPreviewNs() ? QJsonValue(ms(w.shadedPreviewNs())) : QJsonValue(QJsonValue::Null)},
                 {"diskHit", t.diskHit}, {"cacheBytes", t.cacheBytes}, {"fingerprintMs",ms(t.fingerprintNs)},
+                {"sourceEstimate",qint64(t.sourceEstimate)},{"reducedForPressure",t.reducedForPressure},
+                {"cacheRejected",t.cacheFallback == CacheFallback::Unreadable},
+                {"cacheBudgetSkipped",t.cacheFallback == CacheFallback::Budget},
                 {"cacheReadMs",ms(t.cacheReadNs)},{"cacheWriteMs",ms(t.cacheWriteNs)},
                 {"batches", t.batches}, {"largestBatch", t.largestBatch}, {"waitMs", t.pausedMs},
                 {"omitted", t.omitted}, {"recovered", t.recovered}, {"format",doc->sourceFormat}, {"event", "localOpen"}, {"fileBytes", QFileInfo(path).size()},

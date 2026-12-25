@@ -1,11 +1,16 @@
 #pragma once
 #include "core/ImportBudget.h"
 #include "core/OpenQueue.h"
+#include "cad/StepPreview.h"
+#include <QElapsedTimer>
 #include <QMainWindow>
+#include <optional>
 
 class QLabel;
 class QPushButton;
 class QProgressBar;
+class QStackedWidget;
+class QToolButton;
 namespace rcv {
 class AssemblyPanel;
 class ClipPanel;
@@ -21,6 +26,8 @@ public:
     ~MainWindow() override;
     Viewport* viewport() const { return viewport_; }
     qint64 treeSetupNs() const { return treeSetupNs_; }
+    qint64 previewNs() const { return previewNs_; }
+    qint64 shadedPreviewNs() const { return shadedPreviewNs_; }
     void openFiles(const QStringList& paths);
     void openFile(const QString& path) { openFiles({path}); }
     void replaceFile(const QString& path);
@@ -30,6 +37,7 @@ signals:
     void opened();
     void openFailed(QString reason);
     void openDiagnostic(rcv::ImportError code);
+    void previewDrawn(quint64 generation, int ready, int total, bool outline, bool cache);
 protected:
     void closeEvent(QCloseEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
@@ -42,6 +50,22 @@ private:
     QMenu* windowMenu_;
     QAction* showWindow_;
     AssemblyPanel* assembly_;
+    QStackedWidget* trees_;
+    AssemblyPanel* previewPanel_ = nullptr;
+    struct PreviewUi {
+        StepPreviewPtr frame;
+        QElapsedTimer request;
+        qint64 firstNs = 0, shadedNs = 0;
+        QString title, info, tooltip, measureTip, clipTip;
+        bool treeHidden = true;
+    };
+    std::optional<PreviewUi> preview_;
+    qint64 previewNs_ = 0, shadedPreviewNs_ = 0;
+    QAction *focusPart_, *transparentPart_;
+    QToolButton* selectButton_;
+    void showPreview(StepPreviewPtr frame, const QString& name, QElapsedTimer timer);
+    void endPreview(bool installed);
+    AssemblyPanel* currentTree() const;
     ClipPanel* clip_;
     QString sourcePath_;
     QStringList openErrors_;

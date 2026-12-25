@@ -635,6 +635,7 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
         const bool isoU = linear && uv->Pole(1).X() == uv->Pole(2).X();
         const bool isoV = linear && uv->Pole(1).Y() == uv->Pole(2).Y();
         Handle(Geom_Surface) surf;
+        bool temporaryOffset = false;
         try {
             surf = basis.ref(7) == surfaceId ? surface : support(carrier);
         } catch (const Standard_ConstructionError&) {
@@ -643,6 +644,7 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
             check(preview::planarRim(Handle(Geom_BSplineSurface)::DownCast(offset->BasisSurface()),
                   Handle(Geom_Plane)::DownCast(surface)->Pln(),offset->Offset(),uv->Value(a),uv->Value(b)));
             surf=offset;
+            temporaryOffset = true;
         }
         check(!surf.IsNull());
         const auto plane = Handle(Geom_Plane)::DownCast(surf);
@@ -671,6 +673,12 @@ TopoDS_Edge Geometry::boundary(const Node& fin, const Handle(Geom_Surface)& surf
                 if (auto side = sideTrim(c,surface,first,last,1.e-6))
                     BRep_Builder().UpdateEdge(result,side,surface,TopLoc_Location(),1.e-6);
             }
+            // Only this preview trace used a locally checked C0 offset.
+            // Keep the lifted 3D curve and the real plane's trim. BinTools
+            // cannot reconstruct the temporary, globally non-C1 support.
+            if (temporaryOffset)
+                BRep_Builder().UpdateEdge(result,Handle(Geom2d_Curve){},surf,
+                                          TopLoc_Location(),BRep_Tool::Tolerance(result));
         }
     } else if (basis.type == 38) {
         // CHART samples are a chordal approximation to an intersection,

@@ -1,4 +1,4 @@
-# EasyViewer 1.0.1 · Windows 11 x64 构建
+# EasyViewer 1.1.0 · Windows 11 x64 构建
 
 Windows 定稿采用未修改的 OCCT 7.9.3 和 oneTBB。按 [D28](../AGENTS.md) 只使用上游源码。应用层并发与资源保护见 [17](17-windows-adaptive-import.md)，成品验证见 [Windows 测试摘要](../release/Windows测试摘要.md)。
 
@@ -23,10 +23,10 @@ cmake --build --preset win11 --target run_win11
 ```powershell
 python -B tools/package_windows.py --runtime "$sdk/occ" --tbb "$sdk/onetbb"
 if ($LASTEXITCODE) { throw 'Windows 打包失败' }
-Get-FileHash -Algorithm SHA256 release/EasyViewer-1.0.1-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 release/EasyViewer-1.1.0-Windows-x64.zip
 ```
 
-正式文件为 `release/EasyViewer-1.0.1-Windows-x64.zip` 和同名 `.zip.sha256`。发布正文中的 Windows 内容见 [v1.0.1.md](../release/v1.0.1.md)。macOS 附件由对应环境生成。无需上传开发 SDK、工程交接包或测试资料。
+正式文件为 `release/EasyViewer-1.1.0-Windows-x64.zip` 和同名 `.zip.sha256`。发布正文中的 Windows 内容见 [v1.1.0.md](../release/v1.1.0.md)。macOS 附件由对应环境生成。无需上传开发 SDK、工程交接包或测试资料。
 
 ## 需要重建 OCCT 时
 

@@ -4,6 +4,7 @@
 namespace rcv {
 // Exchange convention, not a length unit inferred from model dimensions.
 inline constexpr double XtDefaultMmPerUnit = 1000.;
+inline constexpr qint64 guardedXtBytes = 16ll << 20;
 inline QString xtSourceUnit(double mmPerUnit) {
     if (mmPerUnit == XtDefaultMmPerUnit) return QStringLiteral("m");
     if (mmPerUnit == 1.) return QStringLiteral("mm");

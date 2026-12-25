@@ -47,6 +47,7 @@ struct Occurrence {
 };
 
 struct XdeStorage;
+struct StepPreviewSink;
 class ImportPolicy;
 
 // Timings are local to one read. Do not serialize them or reuse on cache hits.
@@ -72,20 +73,29 @@ struct XtTimings {
 struct StepDefinitionTime {
     int ordinal = 0, faces = 0;
     qint64 checkNs = 0, meshNs = 0, totalNs = 0;
+    qint64 initialMeshNs = 0, retryNs = 0;
+    int retryFaces = 0, omitted = 0;
 };
+
+enum class CacheFallback { None, Budget, Unreadable };
 
 struct StepTimings {
     bool reused = false;
     bool diskHit = false;
+    CacheFallback cacheFallback = CacheFallback::None;
+    bool reducedForPressure = false;
+    quint64 sourceEstimate = 0;
     bool limitedTransfer = false;
     bool shuo = false, styles = false, aspects = false;
     qint64 preflightNs = 0, fingerprintNs = 0, cacheReadNs = 0, cacheWriteNs = 0, cacheBytes = 0;
     qint64 parseNs = 0, reparseNs = 0, isolateNs = 0, validationNs = 0;
+    qint64 outlineNs = 0; // optional pre-transfer preview, included in readNs
+    qint64 previewScanNs = 0, previewCopyNs = 0; // included in extractNs
     qint64 convertNs = 0, bindNs = 0, releaseNs = 0;
     quint64 preTransferFootprintBytes = 0, convertFootprintBytes = 0;
     quint64 convertPeakBytes = 0, convertRssPeakBytes = 0;
 #ifdef Q_OS_WIN
-    MemorySample transferStart, transferEnd, releaseStart, releaseEnd;
+    MemorySample transferStart, transferEnd, releaseStart, releaseEnd, afterMesh;
     // Preserve the Windows 1.0.1 report layout. Upstream OCCT leaves this empty.
     QMap<QString,quint64> kernel;
 #endif
@@ -98,6 +108,9 @@ struct StepTimings {
     QVector<StepDefinitionTime> slowest;
     quint64 beforeRelease = 0, afterRelease = 0;
     int batches = 0, largestBatch = 0, recovered = 0, omitted = 0;
+    // Non-overlapping parts of meshNs. A face may take two attempts.
+    qint64 initialMeshNs = 0, retryNs = 0;
+    int retryFaces = 0, secondAttempts = 0, failedBatches = 0;
     qint64 pausedMs = 0;
     qint64 readNs = 0; // File checks, ReadStream, syntax and units.
     qint64 transferNs = 0; // STEP to XDE.
@@ -153,6 +166,7 @@ struct Document {
 
 ImportResult importStep(const QString& path, quint64 generation,
                         const std::function<bool()>& cancelled = {},
-                        const std::function<void(QString)>& progress = {}, ImportPolicy* policy = nullptr);
+                        const std::function<void(QString)>& progress = {}, ImportPolicy* policy = nullptr,
+                        const StepPreviewSink* sink = nullptr);
 
 } // namespace rcv

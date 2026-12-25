@@ -13,6 +13,7 @@
 class QNativeGestureEvent;
 namespace rcv {
 struct Pinned;
+struct StepPreview;
 using Pick = Entity;
 
 class Viewport final : public QWidget {
@@ -31,6 +32,10 @@ public:
     ~Viewport() override;
     void shutdown();
     bool setDocument(DocumentPtr doc);
+    bool showPreview(const StepPreview&);
+    void setPreviewHidden(const QSet<int>& rows);
+    void clearPreview();
+    bool previewing() const;
     DocumentPtr document() const { return document_; }
     bool ready() const;
     static int liveContexts();
@@ -72,6 +77,8 @@ public:
 signals:
     void initialized();
     void frameDrawn();
+    void previewFrameDrawn(quint64 generation);
+    void previewFailed(quint64 generation);
     void sceneSubmitted(qint64 nanoseconds);
     void measurementPicked();
     void failed(QString detail);
@@ -124,6 +131,9 @@ private:
     void schedule(bool resized = false);
     void render();
     void unbind();
+    void resetPreviewInput();
+    void failPreview();
+    void fitVisible();
     void zoomAt(QPointF position, double factor);
     void detect(QPointF position);
     void clearHover();

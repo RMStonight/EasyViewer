@@ -28,6 +28,7 @@ for stage in M2 M3 M4 M6 M7; do
 done
 if [[ "${2:-}" == "--gui" ]]; then
   "./$binary/rcv_occlusion_tests" 2>&1 | tee "$evidence/occlusion.log"
+  "./$binary/rcv_preview_view_tests" 2>&1 | tee "$evidence/preview_view.log"
   RCV_TEST_IMAGES="$evidence" "./$binary/rcv_gui_tests" 2>&1 | tee "$evidence/gui.log"
   python3 tools/check_glb.py "$evidence/F02-ui.glb" | tee "$evidence/glb.log"
 fi

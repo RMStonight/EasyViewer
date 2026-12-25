@@ -38,6 +38,12 @@ void testVisibility() {
     check(state.visibleCount() == 4 && state.row(0).check == Qt::Checked, "show all");
     state.toggleTransparent({2});
     state.isolate({3});
+    rcv::Visibility split;
+    split.reset({-1, 0, 1, 1, 0, 0, -1});
+    split.inheritHidden(state, {{1,1},{3,4},{4,5},{5,6}});
+    check(split.isolated() && split.hidden() == QSet<int>{2,3,5,6}, "isolation after body split");
+    split.restoreIsolation();
+    check(split.hidden().isEmpty() && split.transparent().isEmpty(), "provisional state leaked");
     state.reset({-1});
     check(state.transparent().isEmpty() && state.hidden().isEmpty()
           && !state.isolated() && state.visibleCount() == 1, "document reset");

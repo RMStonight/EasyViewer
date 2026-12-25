@@ -162,7 +162,7 @@ StepCacheDialog::StepCacheDialog(std::shared_ptr<StepCache> cache, QWidget* pare
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setWordWrap(true);
     layout->addWidget(empty_, 1);
-    auto* limits = new QLabel(tr("STEP 最大 256 MiB，X_T 最大 128 MiB。单项上限 800 万个三角形、1 GiB。超限时优先移除较早的缓存。"), this);
+    auto* limits = new QLabel(tr("源文件上限为 STEP 1 GiB、X_T 500 MiB。单项缓存最多 800 万个三角形、1 GiB。总容量超限时优先移除较早的缓存。"), this);
     limits->setWordWrap(true);
     layout->addWidget(limits);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);

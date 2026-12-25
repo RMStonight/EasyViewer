@@ -262,6 +262,13 @@ private slots:
         QTRY_VERIFY(w.isMinimized());
         QTest::qWait(350);
         w.showNormal();
+        QTRY_VERIFY(!w.isMinimized());
+#ifdef Q_OS_MACOS
+        // A restored background Cocoa window can still be fully occluded.
+        // Use the same foreground request as ModelWindows::install.
+        w.raise();
+        w.activateWindow();
+#endif
         QVERIFY(QTest::qWaitForWindowExposed(&w));
         for (int i=0; i<10; ++i) {
             w.resize(820 + i*13, 600 + i*9);
@@ -825,6 +832,259 @@ private slots:
             QCOMPARE(Viewport::liveDrivers(),drivers);
         }
     }
+
+    void progressiveAssembly() {
+        // Exercise both schemas independently. Never carry an outline index
+        // over to the XDE tree, even when the displayed names coincide.
+        auto nodes = std::make_shared<PreviewTree>();
+        for (int parent : {-1,0,0,2,2}) {
+            auto& row = nodes->nodes.emplaceBack();
+            row.parent = parent;
+            row.name = QStringLiteral("Row %1").arg(nodes->nodes.size());
+        }
+        nodes->nodes[1].definition = 0;
+        nodes->nodes[3].definition = nodes->nodes[4].definition = 1;
+        auto frame = std::make_shared<StepPreview>();
+        frame->tree = nodes;
+        frame->stage = StepPreview::Stage::Outline;
+        frame->meshes = {std::make_shared<PreviewMesh>(),std::make_shared<PreviewMesh>()};
+        frame->ready = 2;
+        AssemblyPanel panel;
+        panel.resize(360,480);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        auto* view = panel.findChild<QTreeView*>("assemblyTree");
+        auto* model = view->model();
+        const auto branch = [&]{ return model->index(1,0,model->index(0,0)); };
+        QSignalSpy requests(&panel,&AssemblyPanel::prioritize);
+        panel.setPreview(frame);
+        view->expand(branch());
+        QVERIFY(view->isExpanded(branch()) && model->rowCount(branch()) == 2);
+        QVERIFY(!model->setData(branch(), Qt::Unchecked, Qt::CheckStateRole));
+        QVERIFY(requests.isEmpty());
+
+        auto pending = std::make_shared<StepPreview>(*frame);
+        pending->tree = std::make_shared<PreviewTree>(*nodes);
+        pending->stage = StepPreview::Stage::Mesh;
+        pending->meshes[1].reset();
+        pending->ready = 1;
+        panel.setPreview(pending);
+        QVERIFY(branch().data().toString().contains("待准备"));
+        view->expand(branch());
+        QCOMPARE(requests.size(),1);
+        QCOMPARE(requests.first().first().toInt(),2);
+        const auto item = model->index(0,0,branch());
+        QTRY_VERIFY(!view->visualRect(item).isEmpty());
+        QTest::mouseClick(view->viewport(),Qt::LeftButton,{},view->visualRect(item).center());
+        QCOMPARE(requests.size(),2);
+        QCOMPARE(requests.last().first().toInt(),3);
+        QVERIFY(model->setData(item,Qt::Unchecked,Qt::CheckStateRole));
+        auto ready = std::make_shared<StepPreview>(*pending);
+        ready->meshes[1] = frame->meshes[1];
+        ready->ready = 2;
+        ready->finalized = true;
+        panel.setPreview(ready);
+        QVERIFY(view->isExpanded(branch()) && branch().data().toString().contains("已显示"));
+        QCOMPARE(panel.hidden(),QSet<int>{3});
+        view->collapse(branch());
+        view->expand(branch());
+        QCOMPARE(requests.size(),2);
+    }
+
+    void progressiveStep() {
+        const auto oldMode = qgetenv("EASYVIEWER_STEP_PREVIEW");
+        qputenv("EASYVIEWER_STEP_PREVIEW", "on");
+        const auto restore = qScopeGuard([&]{
+            if (oldMode.isNull()) qunsetenv("EASYVIEWER_STEP_PREVIEW");
+            else qputenv("EASYVIEWER_STEP_PREVIEW", oldMode);
+        });
+        for (int outcome = 0; outcome < 3; ++outcome) {
+            // Pause at the worker's post-import budget check. The GUI is
+            // free to consume the real cumulative snapshots on its timer.
+            QSemaphore release;
+            int calls = 0;
+            constexpr quint64 MiB = 1024 * 1024;
+            MainWindow w({}, [&]{
+                if (QThread::currentThread() != qApp->thread() && ++calls == 2) {
+                    release.tryAcquire(1, 15000);
+                    if (outcome == 2) return MemorySample{8192*MiB, 260*MiB, 400*MiB};
+                }
+                return MemorySample{8192*MiB, 4096*MiB, 400*MiB};
+            });
+            const auto unblock = qScopeGuard([&]{ release.release(); });
+            w.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&w));
+            auto* v = w.viewport();
+            QTRY_VERIFY(v->ready());
+            const auto original = v->document();
+            const auto title = w.windowTitle();
+            auto* formal = w.findChild<AssemblyPanel*>();
+            QSignalSpy opened(&w, &MainWindow::opened), failed(&w, &MainWindow::openFailed);
+            QSignalSpy frames(&w, &MainWindow::previewDrawn);
+            w.openFile(QDir(RCV_FIXTURES).filePath("F02_platform.stp"));
+            QTRY_VERIFY(!frames.isEmpty());
+            QVERIFY(w.loading() && v->previewing() && v->document() == original);
+            QVERIFY(opened.isEmpty());
+            auto* measurement = w.findChild<QDockWidget*>("measureDock");
+            auto* clip = w.findChild<QDockWidget*>("clipDock");
+            QVERIFY(!measurement->toggleViewAction()->isEnabled() && !clip->toggleViewAction()->isEnabled());
+            QVERIFY(!w.findChild<QToolButton*>("selectButton")->isEnabled());
+            QVERIFY(!w.findChild<QAction*>("exportGlb")->isEnabled());
+            QVERIFY(!w.findChild<QAction*>("exportPng")->isEnabled());
+            QTest::keyClick(v, Qt::Key_M);
+            QVERIFY(!measurement->isVisible());
+            auto* provisional = w.findChild<AssemblyPanel*>("previewAssembly");
+            QVERIFY(provisional && provisional->isVisible() && !formal->isVisible());
+            auto* tree = provisional->findChild<QTreeView*>("assemblyTree");
+            auto* model = tree->model();
+            QVector<QModelIndex> leaves;
+            const auto visit = [&](auto&& self, const QModelIndex& parent) -> void {
+                if (!model->rowCount(parent)) leaves.append(parent);
+                for (int i = 0; i < model->rowCount(parent); ++i)
+                    self(self, model->index(i,0,parent));
+            };
+            visit(visit, {});
+            QCOMPARE(leaves.size(), 3);
+            tree->expandAll();
+            QVERIFY(model->setData(leaves.at(0), Qt::Unchecked, Qt::CheckStateRole));
+            const auto before = provisional->hidden();
+            QVERIFY(!before.isEmpty());
+            tree->setCurrentIndex(leaves.at(1));
+            provisional->isolate();
+            const auto isolated = provisional->hidden();
+            QVERIFY(isolated.size() > before.size());
+            v->setOrientation(Orientation::Front);
+            if (outcome == 1) w.cancelLoad();
+            release.release();
+            QTRY_VERIFY(!w.loading());
+            QVERIFY(!v->previewing() && !provisional->isVisible());
+            QVERIFY(measurement->toggleViewAction()->isEnabled());
+            QVERIFY(w.findChild<QToolButton*>("selectButton")->isEnabled());
+            QCOMPARE(failed.size(), outcome == 2 ? 1 : 0);
+            if (outcome == 0) {
+                QCOMPARE(opened.size(), 1);
+                QVERIFY(w.previewNs() > 0 && w.shadedPreviewNs() >= w.previewNs());
+                QVERIFY(atOrientation(v, Orientation::Front));
+                QCOMPARE(formal->hidden(), isolated);
+                formal->restoreIsolation();
+                QCOMPARE(formal->hidden(), before);
+                for (int row : before) QVERIFY(!v->isDisplayed(row));
+                QVERIFY(v->selectedNodes().isEmpty());
+            } else {
+                QVERIFY(opened.isEmpty() && v->document() == original);
+                QCOMPARE(w.windowTitle(), title);
+                QVERIFY(formal->hidden().isEmpty());
+            }
+        }
+    }
+
+    void progressiveSecondWindow() {
+        const auto oldMode = qgetenv("EASYVIEWER_STEP_PREVIEW");
+        qputenv("EASYVIEWER_STEP_PREVIEW", "on");
+        const auto restore = qScopeGuard([&]{
+            if (oldMode.isNull()) qunsetenv("EASYVIEWER_STEP_PREVIEW");
+            else qputenv("EASYVIEWER_STEP_PREVIEW", oldMode);
+        });
+        QSemaphore release;
+        int calls = 0;
+        MainWindow w({}, [&]{
+            if (QThread::currentThread() != qApp->thread() && ++calls > 2 && calls % 2 == 0)
+                release.tryAcquire(1, 15000);
+            return MemorySample{8ull << 30, 4ull << 30, 400ull << 20};
+        });
+        const auto unblock = qScopeGuard([&]{ release.release(); });
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QTRY_VERIFY(w.viewport()->ready());
+        const QDir files(RCV_FIXTURES);
+        w.openFile(files.filePath("F03_inch.step"));
+        QTRY_VERIFY(!w.loading() && w.viewport()->document()->generation);
+        const auto previous = w.viewport()->document();
+        const auto other = [&]() -> MainWindow* {
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                auto* model = qobject_cast<MainWindow*>(widget);
+                if (model && model != &w && model->isVisible() && model->viewport()->previewing())
+                    return model;
+            }
+            return nullptr;
+        };
+        for (bool closeDuringPreview : {true, false}) {
+            w.openFile(files.filePath("F02_platform.stp"));
+            QTRY_VERIFY(other());
+            QPointer<MainWindow> target = other();
+            QVERIFY(w.viewport()->document() == previous && !w.viewport()->previewing());
+            QVERIFY(w.findChild<QDockWidget*>("measureDock")->toggleViewAction()->isEnabled());
+            w.viewport()->setOrientation(Orientation::Right);
+            if (closeDuringPreview) target->close();
+            release.release();
+            QTRY_VERIFY(!w.loading());
+            QVERIFY(w.viewport()->document() == previous && atOrientation(w.viewport(),Orientation::Right));
+            if (!closeDuringPreview) {
+                QVERIFY(target && !target->viewport()->previewing());
+                QCOMPARE(target->viewport()->document()->fileName, QString("F02_platform.stp"));
+                target->close();
+            }
+            QTRY_VERIFY(!target);
+        }
+    }
+
+#if defined(Q_OS_WIN) && defined(RCV_ENABLE_XT)
+    void xtCacheBeforeSourceBudget() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("受保护 三角片.X_T");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        auto bytes = xtSample();
+        bytes.resize(guardedXtBytes, ' ');
+        QCOMPARE(file.write(bytes), guardedXtBytes);
+        file.close();
+
+        const auto cache = std::make_shared<StepCache>(dir.filePath("cache"));
+        constexpr quint64 M = 1ull << 20;
+        // Only 88 MiB after the reserve. The cold estimate exceeds the
+        // process ceiling, so a miss should fail without waiting for recovery.
+        const MemorySample tight{512*M,344*M,64*M};
+        QVERIFY(importEstimate("x_t", file.size()) > memoryRoom(tight));
+        const auto seeded = SessionImporter(1,cache)(path,1).document;
+        QVERIFY(seeded && seeded->stepTimings.cacheBytes > 0);
+        std::atomic<bool> denyDisplay = false;
+        auto* const gui = QThread::currentThread();
+        auto memory = [&] {
+            if (denyDisplay && QThread::currentThread() == gui)
+                return MemorySample{512*M,260*M,64*M};
+            return tight;
+        };
+        MainWindow w({},memory,cache);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QTRY_VERIFY(w.viewport()->ready());
+        QSignalSpy opened(&w,&MainWindow::opened);
+        QSignalSpy failed(&w,&MainWindow::openFailed);
+        w.replaceFile(path);
+        QTRY_VERIFY(!w.loading());
+        QCOMPARE(opened.size(),1);
+        const auto hit = w.viewport()->document();
+        QVERIFY(hit->stepTimings.diskHit && !hit->stepTimings.sourceEstimate && hit->canMeasure());
+        w.replaceFile(path);
+        QTRY_COMPARE(opened.size(),2);
+        const auto reused = w.viewport()->document();
+        QVERIFY(reused->stepTimings.reused && !reused->stepTimings.sourceEstimate);
+        QVERIFY(reused->generation != hit->generation);
+        denyDisplay = true;
+        w.replaceFile(path);
+        QTRY_COMPARE(failed.size(),1);
+        QVERIFY(failed.last().first().toString().contains("显示"));
+        QCOMPARE(w.viewport()->document(),reused);
+        denyDisplay = false;
+        QVERIFY(cache->clear());
+        w.replaceFile(path);
+        QTRY_COMPARE(failed.size(),2);
+        QVERIFY(failed.last().first().toString().contains("读取 X_T"));
+        QCOMPARE(w.viewport()->document(),reused);
+        QVERIFY(cache->entries().isEmpty());
+    }
+#endif
 
     void memoryGuard() {
         // Tighten the system budget once before parsing, then once between

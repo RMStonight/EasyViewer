@@ -1,6 +1,6 @@
 # Windows 11 x64 的自适应导入
 
-1.0.1 使用原版 OCCT 7.9.3 和 oneTBB，按 D28 在应用层调度。参见[构建与打包](21-windows-101.md)、[Windows 验收](11-windows.md)和[实测结果](../release/Windows测试摘要.md)。
+1.1.0 使用原版 OCCT 7.9.3 和 oneTBB，按 D28 在应用层调度。参见[构建与打包](21-windows-101.md)、[Windows 验收](11-windows.md)和[实测结果](../release/Windows测试摘要.md)。
 
 ## 1　加载路径
 
@@ -26,7 +26,8 @@
 
 - **CPU**　[ImportSamples.h](../src/platform/windows/ImportSamples.h) 将系统计数和本进程时间交给共享预算。当前只对单个处理器组、进程和线程均可使用完整掩码、没有 CPU 集限制或作业配额的情况估算竞争。无法取得可靠读数时回退到串行。
 - **内存**　同时检查可用物理内存、进程剩余提交量和系统剩余提交量，取最小值。进程私有提交量与工作集分别统计。低内存通知或有效样本显示预算耗尽时进入危急状态。负载消退后按间隔采样，逐步恢复并行度。
-- **大型 STEP**　[应用入口](../src/app/ModelWindows.cpp)和[几何核验](../tests/step_equivalence.cpp)共用 64 MiB 阈值。保留读取前检查、阶段检查、显示前检查与取消机制。
+- **大型 STEP**　[应用入口](../src/app/ModelWindows.cpp)和[几何核验](../tests/step_equivalence.cpp)共用 64 MiB 阈值。保留读取前检查、阶段检查、显示前检查与取消机制。可见物理内存至少 16 GiB 时，允许对不超过 1 GiB 的 STEP 流式复核结构。拓扑修复仍受 320 MiB 限制。
+- **大型 X_T**　从 16 MiB 起先监测余量和查找缓存，未命中时才估算解析开销。加载前的预算采用 96 MiB 加文件大小的 24 倍与 864 MiB 加文件大小之中的较小值。
 - **诊断**　设置 `EASYVIEWER_BUDGET_TRACE=1` 可将调度采样写到标准错误，诊断与正式计时分开。设置 `EASYVIEWER_DISABLE_CACHE=1` 启动独立应用时不使用用户的模型缓存。两个开关均只在测试进程中设置。
 
 ## 3　验证与交付

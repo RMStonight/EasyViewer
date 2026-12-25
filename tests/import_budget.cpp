@@ -128,6 +128,17 @@ int main(int argc, char** argv) try {
             "no available RAM or commit");
     require(!checkDisplayBudget({}, 1, 1, 1).isEmpty(), "lost memory sample before display");
     require(!checkImportBudget(free, "step", std::numeric_limits<qint64>::max()).isEmpty(), "huge input");
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    require(checkImportBudget(free,"X_T",500*MiB).isEmpty(), "X_T bounded reader estimate");
+    require(!checkImportBudget(free,"X_T",std::numeric_limits<qint64>::max()).isEmpty(), "X_T overflow");
+    require(importEstimate("x_t",16*MiB) == (96+24*16)*MiB, "small X_T estimate");
+    require(importEstimate("x_t",500*MiB) == (96+768+500)*MiB, "large X_T estimate");
+#endif
+#ifdef Q_OS_MACOS
+    require(xtThreadBudget(2, 64*MiB, 0, {8192*MiB,576*MiB}, Pressure::Warning, 4, 4) == 1 &&
+            xtThreadBudget(2, 64*MiB, 0, {8192*MiB,576*MiB-1}, Pressure::Warning, 4, 4) == 0,
+            "X_T warning headroom");
+#endif
     require(checkDisplayBudget(free, 4000000, 70000, 600).isEmpty(), "normal display");
     require(!checkDisplayBudget(loaded, 4000000, 70000, 600).isEmpty(), "expanded assembly");
     require(!checkDisplayBudget(free, 5, std::numeric_limits<qint64>::max(), 1).isEmpty(), "huge expansion");

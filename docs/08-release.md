@@ -53,9 +53,9 @@ codesign --verify --deep --strict --verbose=2 "$app"
 
 本机按 D07 仅保留最新验证通过的内测包及同版本的 dev、release 构建。[核验新包](../RUN.md#release-与内测副本)通过后，将确认属于旧版本的编译目录、内测包及多余的暂存副本移至废纸篓。保留原始样件、客户模型、测试基准、测试记录和设置。新包未通过核验时保留上一版。
 
-## 1.0.1 版本与 GitHub Release
+## 1.1.0 版本与 GitHub Release
 
-**D28**　Windows 11 x64 和 macOS arm64 均使用原版 OCCT 7.9.3。两份 ZIP 和一份 `SHA256SUMS` 随同一个 `v1.0.1` 发布。保留 [1.0.0 历史说明](../release/v1.0.0.md) 和原标签。Mac 包采用 ad hoc 签名，未公证。Windows 主程序未签名。签名状态和分发限制见[发布说明](../release/v1.0.1.md)。
+**D28**　Windows 11 x64 和 macOS arm64 均使用原版 OCCT 7.9.3。两份 ZIP 和一份 `SHA256SUMS` 随同一个 `v1.1.0` 发布。保留 [1.0.1 历史说明](../release/v1.0.1.md)、[1.0.0 历史说明](../release/v1.0.0.md) 和原标签。Mac 应用使用 ad hoc 签名，未经 Apple 公证。Windows 主程序未签名。签名状态和分发限制见[发布说明](../release/v1.1.0.md)。
 
 ### 在 Mac 上复建与归档
 
@@ -67,19 +67,19 @@ bash tools/verify_macos.sh release --gui
 bash tools/archive_macos.sh --release build/release
 ```
 
-[归档脚本](../tools/archive_macos.sh) 对照 CMake 和 plist 版本，核对每个 OCCT 动态库来源，收集运行库、许可和说明。生成 `build/EasyViewer-1.0.1-macOS-arm64/EasyViewer.app` 与 `build/publish-v1.0.1/EasyViewer-1.0.1-macOS-arm64.zip`。重新解压核查清单、架构、依赖及签名。ZIP 旁的 `.sha256` 供本机核对。省略 `--release` 会生成独立内测包，不作为发布附件。
+[归档脚本](../tools/archive_macos.sh) 对照 CMake 和 plist 版本，核对每个 OCCT 动态库来源，收集运行库、许可和说明。生成 `build/EasyViewer-1.1.0-macOS-arm64/EasyViewer.app` 与 `build/publish-v1.1.0/EasyViewer-1.1.0-macOS-arm64.zip`。重新解压核查清单、架构、依赖及签名。ZIP 旁的 `.sha256` 供本机核对。省略 `--release` 会生成独立内测包，不作为发布附件。
 
 ### 双平台汇合
 
-1. 对照 [Windows 构建说明](11-windows.md)，确认 Windows 实包和提交的源码相符。检查 ZIP 完整性、包内校验清单、PE x64 和 1.0.1 文件及产品版本、Qt 平台插件、原版 OCCT 及资源、VC++ 运行库与许可文件。保留原始 ZIP 字节，使用下面的发布名称。开发交接包、内测说明、构建日志和私有模型均不上传。
+1. 对照 [Windows 构建说明](11-windows.md)，确认 Windows 实包和提交的源码相符。检查 ZIP 完整性、包内校验清单、PE x64 和 1.1.0 文件及产品版本、Qt 平台插件、原版 OCCT 及资源、VC++ 运行库与许可文件。保留原始 ZIP 字节，使用下面的发布名称。开发交接包、内测说明、构建日志和私有模型均不上传。
 2. 两份候选包核对完毕后，在发布目录新建合并清单。若同名清单已经存在，先核对，避免覆盖。
 
 ```sh
 (
     set -eC
-    cd build/publish-v1.0.1
-    mac=EasyViewer-1.0.1-macOS-arm64.zip
-    win=EasyViewer-1.0.1-Windows-x64.zip
+    cd build/publish-v1.1.0
+    mac=EasyViewer-1.1.0-macOS-arm64.zip
+    win=EasyViewer-1.1.0-Windows-x64.zip
     test -f "$mac" && test -f "$win" || exit 1
     shasum -a 256 "$mac" "$win" > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
@@ -87,5 +87,5 @@ bash tools/archive_macos.sh --release build/release
 ```
 
 3. 发布前按 [07 发布判定](07-validation.md#发布判定) 列出验收范围。Mac 正式签名和公证、第二台 Mac、Windows 干净机及第三方分发材料的复核分别记录。不要用关闭系统安全设置的方式通过启动检查。
-4. 获得发布授权后，检查 `git status --short --untracked-files=all`、`git diff --check`、待提交清单和 `git diff --cached --check`。确认无模型、日志、缓存、个人路径、凭据或构建产物。核对远端为 `RMStonight/EasyViewer`，分支为 `main`。验证实际提交，确认远端没有分叉和同名标签。先推提交，再在该提交上创建并推送带注释的 `v1.0.1`，禁止强推或移动已有标签。
-5. 在 [GitHub Releases](https://github.com/RMStonight/EasyViewer/releases) 建立草稿，核对提交和标签，标题为 `EasyViewer 1.0.1`。使用[正文](../release/v1.0.1.md)和两份 ZIP、合并的 `SHA256SUMS`。确认附件齐全后一起发布，并核对可下载文件与本地散列。源码由标签生成，不附带本机环境或测试数据。
+4. 获得发布授权后，检查 `git status --short --untracked-files=all`、`git diff --check`、待提交清单和 `git diff --cached --check`。确认无模型、日志、缓存、个人路径、凭据或构建产物。核对远端为 `RMStonight/EasyViewer`，分支为 `main`。验证实际提交，确认远端没有分叉和同名标签。先推提交，再在该提交上创建并推送带注释的 `v1.1.0`，禁止强推或移动已有标签。
+5. 在 [GitHub Releases](https://github.com/RMStonight/EasyViewer/releases) 建立草稿，核对提交和标签，标题为 `EasyViewer 1.1.0`。使用[正文](../release/v1.1.0.md)和两份 ZIP、合并的 `SHA256SUMS`。确认附件齐全后一起发布，并核对可下载文件与本地散列。源码由标签生成，不附带本机环境或测试数据。

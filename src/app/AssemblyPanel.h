@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/ImportResult.h"
+#include "cad/StepPreview.h"
 #include <QSet>
 #include <QWidget>
 
@@ -17,6 +18,8 @@ class AssemblyPanel final : public QWidget {
 public:
     explicit AssemblyPanel(QWidget* parent = nullptr);
     void setDocument(DocumentPtr document);
+    void setPreview(StepPreviewPtr frame);
+    void adoptPreviewState(const AssemblyPanel& source);
     void selectFromView(const QSet<int>& nodeIndices);
     void hideSelected();
     void isolate();
@@ -33,6 +36,7 @@ signals:
     void displayChanged();
     void focusRequested(QSet<int> leaves);
     void hint(QString msg);
+    void prioritize(int row);
 
 private:
     class Model;

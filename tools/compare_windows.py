@@ -72,7 +72,7 @@ def parse(log, fmt, size, version):
             sample[name] = opened[name]
         for name in ("convertMs", "topologyMs", "checkWorkers", "meshWorkers"):
             sample[name] = stages[name]
-    elif version == "1.0.1":
+    else:
         stages = event("xtStages")
         for name in ("decodeMs", "buildMs", "tailMs", "peakWorkers"):
             sample[name] = stages[name]
@@ -90,9 +90,9 @@ def parse(log, fmt, size, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--baseline", type=Path, help="1.0.0 benchmark with test-only patch")
-    mode.add_argument("--threads", action="store_true", help="1.0.1 serial versus automatic")
-    parser.add_argument("--candidate", type=Path, required=True, help="1.0.1 benchmark")
+    mode.add_argument("--baseline", type=Path, help="1.0.1 benchmark")
+    mode.add_argument("--threads", action="store_true", help="1.1.0 serial versus automatic")
+    parser.add_argument("--candidate", type=Path, required=True, help="1.1.0 benchmark")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True, help="New local directory")
     parser.add_argument("--pairs", type=int, default=5)
@@ -107,15 +107,15 @@ def main():
     fmt = "X_T" if model.suffix.lower() == ".x_t" else "STEP"
     original = model.stat()
     new = args.candidate.resolve(strict=True)
-    arms = {"auto": (new, "1.0.1", environment(args.new_bin, args.new_resources))}
+    arms = {"auto": (new, "1.1.0", environment(args.new_bin, args.new_resources))}
     if args.threads:
         left = "serial"
-        arms[left] = (new, "1.0.1", environment(args.new_bin, args.new_resources, True))
+        arms[left] = (new, "1.1.0", environment(args.new_bin, args.new_resources, True))
     else:
-        left = "v1.0.0"
+        left = "v1.0.1"
         old = args.baseline.resolve(strict=True)
         require(not old.samefile(new), "Baseline and candidate must differ")
-        arms[left] = (old, "1.0.0", environment(args.base_bin, args.base_resources))
+        arms[left] = (old, "1.0.1", environment(args.base_bin, args.base_resources))
     args.out.mkdir(parents=True, exist_ok=False)
     reference = None
     samples = {left: [], "auto": []}

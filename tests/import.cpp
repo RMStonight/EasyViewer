@@ -65,6 +65,8 @@ DocumentPtr load(const QString& path, quint64 generation) {
     require(t.parseNs > 0 && t.reparseNs == 0 && t.validationNs > 0 &&
             t.readNs >= t.parseNs + t.validationNs && t.convertNs > 0 &&
             t.transferNs >= t.convertNs + t.releaseNs && t.extractNs >= t.topologyNs &&
+            t.meshNs >= t.initialMeshNs + t.retryNs && (!t.batches || t.initialMeshNs > 0) &&
+            t.retryFaces >= t.recovered && t.retryFaces >= t.secondAttempts && t.failedBatches <= t.batches &&
             t.batches == std::accumulate(t.meshLimits.cbegin(), t.meshLimits.cend(), 0) &&
             (t.meshLimits.empty() || (t.meshLimits.firstKey() >= 1 && t.meshLimits.lastKey() == t.meshWorkers)) &&
             (t.checkLimits.empty() || (t.checkLimits.firstKey() >= 1 && t.checkLimits.lastKey() == t.checkWorkers)) &&

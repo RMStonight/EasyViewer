@@ -47,9 +47,13 @@ open -a "$PWD/build/release/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD
 
 读取前检查文件大小、格式和 macOS 可用内存，显示前按展开后的几何和实例数复查。估算无法保证峰值用量。内存不足或文件损坏时会跳过该文件，点击底部「未打开」查看原因。Esc 或「取消」撤回当前及等待中的读取，已打开的窗口不受影响。「文件 → 重新载入当前模型」只替换指定窗口。
 
+macOS 1.1.0 对至少 64 MiB 的 STEP 和至少 16 MiB 的 X_T 文件按阶段检查内存。可直接复用时跳过源文件解析预算。大型 STEP 若按大小估算超出余量，会再按记录和曲面数量估算。一般警告时额外保留 256 MiB，余量足够就继续，并减少并行和预览开销。余量不足时等待，压力严重、读数不可用或预算耗尽时停止。加载统计里的读取预算是预计新增量，实际峰值和打开后驻留量会随模型、显示和缓存路径变化。
+
+Windows 1.1.0 沿用上述两种文件的监测起点。先检查会话和磁盘缓存，未命中再核算源文件。X_T 文本和解码表按较小的一项估算，分别为 96 MiB 加源文件的 24 倍、864 MiB 加源文件大小。几何分批和显示提交另行核算。Windows 可见物理内存至少 16 GiB 时，快速估算不足的 STEP 可在 1 GiB 内按结构复核，异常拓扑恢复仍限 320 MiB。可用物理内存和剩余提交量共同限制预算。一般警告下仅符合条件的串行转换允许限额收尾，严重压力、采样失败或超预算仍会停止。见 [Windows 实测](release/Windows测试摘要.md)。
+
 ## 打开 X_T
 
-用 ⌘O 选择本地 .x_t 文件。按 Parasolid 米制约定直接读取，内部长度和测量结果使用毫米。若已知尺寸不符，点击右下「源单位 m…」或「文件 → 更改 X_T 源单位…」，选择米、毫米或英寸。修改后会核对原文件并按新单位重新载入，请先保存要保留的标注截图。取消或读入失败时保留旧模型。「重新载入」沿用此窗口的单位，独立打开另一份时恢复默认米。当前支持 SCH_*_30000_13006 的特定文本布局和刚性实例，上限 128 MiB。片体可单独选择、隐藏和透明。树上「部分还原」的项目可能只显示边界或近似曲面。通过右下提示查看数量。仅可量测核验过的几何。边界近似但保留原始平面的面仍可测无限平面的垂距与夹角，不能用作有限面的最小距离输入。部分还原时停用整模精确包围盒和剖切，可改用显示估算。
+用 ⌘O 选择本地 .x_t 文件。按 Parasolid 米制约定直接读取，内部长度和测量结果使用毫米。若已知尺寸不符，点击右下「源单位 m…」或「文件 → 更改 X_T 源单位…」，选择米、毫米或英寸。修改后会核对原文件并按新单位重新载入，请先保存要保留的标注截图。取消或读入失败时保留旧模型。「重新载入」沿用此窗口的单位，独立打开另一份时恢复默认米。当前支持 SCH_*_30000_13006 的特定文本布局和刚性实例，上限 500 MiB。片体可单独选择、隐藏和透明。树上「部分还原」的项目可能只显示边界或近似曲面。通过右下提示查看数量。仅可量测核验过的几何。边界近似但保留原始平面的面仍可测无限平面的垂距与夹角，不能用作有限面的最小距离输入。部分还原时停用整模精确包围盒和剖切，可改用显示估算。
 
 自动测试使用合成数据。要在本机复测已获准使用的文件，可先将本机路径放入环境变量 RCV_XT_FILE。两项测试都按米读取。第一项做几何和 GLB 回读，第二项在原生窗口操作选择与两点测量。测试只报告汇总值，临时 GLB 随测试结束删除。
 
@@ -107,7 +111,7 @@ RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contou
 
 ⌘1 至 ⌘7 依次切换前视、后视、左视、右视、俯视、底视、等轴测。核对前视的 X 向右、Y 向上和俯视的 −Z 向上。窄窗可展开「视图方向」查看全部图示。
 
-原生验收可单独运行 `./build/release/rcv_gui_tests stagedDisplay orientationControls largeNavigation gizmoNavigation measurement`。本机大装配用下文专项复核中的命令。省略 `--repeat` 可只做一次加载和交互。匿名报告含首帧、进程内存峰值、表面拾取、静止 1.3 秒重绘次数、六向点选和圆盘连续旋转 30 秒。加 --repeat 还会同窗重开 5 次并再次拾取。超过 256 MiB 的 STEP 每轮重新转换，需预留时间和内存。保持视口大小和供电条件一致，测试时勿拖动窗口。
+原生验收可单独运行 `./build/release/rcv_gui_tests stagedDisplay orientationControls largeNavigation gizmoNavigation measurement`。本机大装配用下文专项复核中的命令。省略 `--repeat` 可只做一次加载和交互。匿名报告含首帧、进程内存峰值、表面拾取、静止 1.3 秒重绘次数、六向点选和圆盘连续旋转 30 秒。加 --repeat 还会同窗重开 5 次并再次拾取。超过 1 GiB 的 STEP 每轮重新转换，需预留时间和内存。保持视口大小和供电条件一致，测试时勿拖动窗口。
 
 ## Release 与内测副本
 
@@ -116,8 +120,8 @@ RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contou
 ```sh
 bash tools/verify_macos.sh release --gui
 bash tools/archive_macos.sh --release build/release
-(cd build/publish-v1.0.1 && shasum -a 256 -c EasyViewer-1.0.1-macOS-arm64.zip.sha256)
-open -n build/EasyViewer-1.0.1-macOS-arm64/EasyViewer.app
+(cd build/publish-v1.1.0 && shasum -a 256 -c EasyViewer-1.1.0-macOS-arm64.zip.sha256)
+open -n build/EasyViewer-1.1.0-macOS-arm64/EasyViewer.app
 ```
 
 归档命令只在本机打包、解压核验，不联网或发布。保留完整应用目录和框架链接。独立包使用临时签名，未公证。Windows ZIP 和合并校验清单见[双平台发布流程](docs/08-release.md)。
@@ -152,9 +156,37 @@ open "$PWD/build/local-review/EasyViewer.app"
 - **位置**　选中路径即可复制。点「打开」在 Finder 查看。默认沿用 `~/Library/Caches/EasyViewer/EasyViewer/step/`，兼容 0.1.13 的 STEP 缓存。点「更改…」选择本地文件夹，应用使用其中的 `EasyViewerCache` 专属目录。选中该目录本身也可再次使用。切换位置不会迁移或删除原缓存。「恢复默认目录」仅重置位置。外接盘不可用时仍可从原文件加载。
 - **容量**　输入 1–262144 MiB 后点「应用容量」。默认 2048 MiB（2 GiB），两种格式合计最多 256 项。超限优先移除较早写入的条目。更改设置需要移除已有条目时先提示确认。目录、容量和开关在重启后保留。
 - **隐私**　缓存默认开启，含文件名、装配、几何、网格、样式和测量权限，未加密。请使用可信、非云同步的本地目录。处理敏感模型前可关闭磁盘缓存，已有条目仍保留。「删除所选」和「清空缓存…」仅作用于当前目录的缓存，不影响源文件及已打开的模型。
-- **匹配**　每次打开仍需可读的本地源文件。内容相同且导入设置一致时，改名也可复用。X_T 按米、毫米和英寸分别缓存。STEP 超过 256 MiB 跳过缓存，X_T 导入上限为 128 MiB。显示超过 800 万个三角形、单项超过 1 GiB 或资源不足时可能跳过缓存。
+- **匹配**　每次打开仍需可读的本地源文件。内容相同且导入设置一致时，改名也可复用。X_T 按米、毫米和英寸分别缓存。STEP 的缓存源文件上限为 1 GiB，X_T 的读取和缓存源文件上限为 500 MiB，均含边界值。单个缓存仍限 1 GiB、展开后最多 800 万个三角形。配额、可用内存和几何复杂度仍会限制写入。
+- **旧缓存**　列表只读取文件头。打开时还要核验内容、还原几何并核对可测范围。遇到旧版无法还原的 X_T 临时偏移曲面时，首次打开会重新解析，写入成功后下次可命中，无需手动清空缓存。若读取缓存的内存预算不足，保留原缓存并单独评估源文件。「帮助 → 模型加载统计…」会说明回退情况。
 
 专项复测用 `ctest --preset release -R "^step_cache$"` 和 `./build/release/rcv_gui_tests stepCacheManagement xtUnits`。测试在临时目录生成 X_T 和缓存，目录打开测试拦截 file URL，不启动 Finder。
+
+### 大型 STEP 渐进浏览
+
+1.1.0 使用原版 OCCT 7.9.3。新开本地 STEP 或 STP 默认从 64 MiB 起尝试预览。设置进程环境变量 `EASYVIEWER_STEP_PREVIEW=off` 可关闭本次预览，`on` 可让小样件也尝试装配和网格预览。重新载入正式文档仍保留旧视图。预览不改变正式文档的单位、拓扑或精测权限。
+
+| 看到的状态 | 可以做什么 | 限制 |
+|---|---|---|
+| 轮廓预览 | 旋转、缩放、平移、展开装配树 | 从已解析的 STEP 记录提取部分线段、圆弧和端点匹配的样条。暂不隐藏或隔离 |
+| 着色预览 | 用树选中实例，隐藏、隔离、恢复。点待准备的分支可调整后续顺序 | 当前定义的工作不会被打断。共享可变拓扑时保持源顺序。底栏计数只表示已有图形 |
+| 缓存预览 | 用树浏览、隐藏或隔离 | 仅在本机缓存校验通过且有可用预览时出现 |
+| 正式视图 | 按核验结果进行选择和测量，查看导入诊断 | 不完整模型沿用已有的局部精测、剖切和导出限制 |
+
+原始轮廓树与正式装配树的节点身份不同。着色后按装配实例路径承接隐藏、隔离和展开状态，拆分出的实体继承原零件的可见性。预览选择不会成为测量输入。取消、读取失败或窗口关闭时丢弃当前请求的预览。内存不足时可跳过或提前释放预览。
+
+轮廓需要至少 20 万条实体记录，只尝试可核对装配关系与统一长度单位的 AP203、AP214 布局。轮廓提取设有 1.2 秒软上限。网格预览上限为 3 万节点、64 MiB 净几何数据、展开后 400 万个三角形。新缓存可在同一文件内附加网格与最多 8 MiB 的表数据，共用容量、清理规则和摘要。旧缓存仍可读取，未带预览的条目会直接加载正式几何。以上限额不代表进程峰值。
+
+以下命令从仓库根目录运行，原生窗口测试需登录图形桌面。
+
+```sh
+cmake --preset release -B build/progressive -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix opencascade)" -DRCV_GUI_TESTS=ON
+cmake --build build/progressive --parallel 5
+ctest --test-dir build/progressive -R '^(step_import|step_outline|step_preview|step_cache|visibility|preview_view|occlusion)$' --output-on-failure
+./build/progressive/rcv_gui_tests progressiveAssembly progressiveStep progressiveSecondWindow
+open build/progressive/EasyViewer.app
+```
+
+对同一份已获准的本地文件，分别用 `EASYVIEWER_STEP_PREVIEW=off` 和默认模式运行下方无应用缓存的命令。对照 `previewFrame` 的 `outline`、`cache`、`ready` 和 `definitions`。在 `localOpen` 中分别查看可交互预览 `previewMs`、首次着色 `shadedPreviewMs` 和正式首帧 `firstFrameMs`。没有对应预览时用时为空。轮廓时间已计入读取，预览扫描与显示数据提取已计入装配，首轮剖分与逐面重试已计入网格。核对几何、局部权限和真实拾取结果后再比较耗时。
 
 ### STEP 和 X_T 加载基准
 
@@ -168,6 +200,8 @@ cache_dir="$(mktemp -d)"
 ```
 
 用独立进程依次比较无磁盘缓存的首次打开，保持相同供电、前台状态和视口。等待内存压力正常后再执行下一条。STEP 的批次上限包含调用线程，分布见 stepStages 中的 checkLimits 和 meshLimits。统计首帧时保留等待用时，单列压力等待、后台或遮挡样本。openSample 按秒记录，系统交换量反映全机。localOpen 的 reused 是同会话复用，diskHit 是读磁盘。两者均为假才是原文件转换。不要清除操作系统缓存。
+
+`localOpen.sourceEstimate` 是这次受保护读取采用的源文件预算，单位字节，零表示未走该检查。`reducedForPressure` 记录内存警告期间的降载。`cacheRejected` 表示缓存未能还原，`cacheBudgetSkipped` 表示因内存预算跳过已有条目。专项回归可运行 `ctest --test-dir build/progressive -R '^(import_policy|import_budget|step_cache|xt_reader|xt_import)$' --output-on-failure`。
 
 ```sh
 EASYVIEWER_STEP_THREADS=1 ./build/release/rcv_bench --model "$STEP_FILE" --verify-local --open-only

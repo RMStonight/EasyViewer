@@ -6,6 +6,7 @@
 #include "app/StepCacheDialog.h"
 #include "app/MeasurePanel.h"
 #include "cad/Import.h"
+#include "cad/StepPreview.h"
 #include "cad/OtherImport.h"
 #include "cad/XtImport.h"
 #include "view/Viewport.h"
@@ -23,44 +24,77 @@
 #include <QStatusBar>
 #include <QTimer>
 #include <array>
+#include <mutex>
 #include <utility>
 
 namespace rcv {
+// Single slot, owned by one request. A slow or minimized view cannot queue
+// copies of successive meshes. The worker never waits for a GUI operation.
+struct PreviewMailbox {
+    StepPreviewSink sink;
+    std::mutex mutex;
+    StepPreviewPtr latest;
+    PreviewMailbox() {
+        sink.publish = [this](StepPreviewPtr update) {
+            const std::lock_guard lock(mutex);
+            latest.swap(update);
+        };
+    }
+};
 namespace {
+bool monitorXt(const QFileInfo& file) {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    return file.suffix().compare("x_t", Qt::CaseInsensitive) == 0 && file.size() >= guardedXtBytes;
+#else
+    Q_UNUSED(file);
+    return false;
+#endif
+}
+
 OpenQueue::Loader checked(OpenQueue::Loader load, MemoryReader memory,
-                          std::shared_ptr<SessionImporter> shared = {}) {
-    return [load = std::move(load), memory = std::move(memory), shared = std::move(shared)](
+                          std::shared_ptr<SessionImporter> shared = {},
+                          std::shared_ptr<PreviewMailbox> previews = {},
+                          double xtFactor = XtDefaultMmPerUnit) {
+    return [load = std::move(load), memory = std::move(memory), shared = std::move(shared),
+            previews = std::move(previews), xtFactor](
                const QString& path, quint64 id, const auto& stop, const auto& report) mutable -> ImportResult {
         const QFileInfo file(path);
         if (!isLocalPath(path) || !file.isFile() || !file.isReadable())
             return {{}, "无法读取文件，请检查本地路径与权限。", false, ImportError::InvalidInput};
-        const auto error = checkImportBudget(memory(), file.suffix(), file.size());
         if (stop()) return {{}, {}, true, ImportError::Cancelled};
         ImportResult result;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         auto* session = shared ? shared.get() : load.target<SessionImporter>();
         const auto suffix = file.suffix().toLower();
-        if (session && (suffix == "step" || suffix == "stp") && file.size() >= guardedStepBytes) {
+        const bool guarded = ((suffix == "step" || suffix == "stp") && file.size() >= guardedStepBytes)
+                             || monitorXt(file);
+        if (session && guarded) {
             ImportPolicy control(memory, systemPressure, stop, report);
-            if (!control.admit(path, !error.isEmpty())) {
+            if (!control.begin()) {
                 if (stop()) return {{}, {}, true, ImportError::Cancelled};
-                return {{}, control.stopped() || error.isEmpty() ? control.error() : error,
-                        false, ImportError::ResourceLimit};
+                return {{}, control.error(), false, ImportError::ResourceLimit};
             }
-            result = session->read(path, id, stop, report, &control);
+            result = session->read(path, id, stop, report, &control, xtFactor,
+                                   previews ? &previews->sink : nullptr);
             if (!stop() && control.stopped())
                 return {{}, control.error(), false, ImportError::ResourceLimit};
         } else
 #endif
         {
+            const auto error = checkImportBudget(memory(), file.suffix(), file.size());
             if (!error.isEmpty()) return {{}, error, false, ImportError::ResourceLimit};
-            result = shared ? (*shared)(path, id, stop, report) : load(path, id, stop, report);
+            result = shared ? shared->read(path, id, stop, report, nullptr, xtFactor,
+                                           previews ? &previews->sink : nullptr)
+                            : load(path, id, stop, report);
         }
         if (result.document && !stop()) {
             const auto& doc = *result.document;
             const auto reason = checkDisplayBudget(memory(), doc.displayTriangleCount,
                                                    doc.displayFaceCount, doc.nodes.size());
-            if (!reason.isEmpty()) return {{}, reason, false, ImportError::ResourceLimit};
+            // A guarded install always samples again on the GUI thread. Let
+            // it release the optional preview before making a final decision.
+            if (!reason.isEmpty() && !(previews && doc.guardedDisplay))
+                return {{}, reason, false, ImportError::ResourceLimit};
         }
         return result;
     };
@@ -73,6 +107,8 @@ ModelWindows::ModelWindows(OpenQueue::Loader loader, MemoryReader memory, std::s
                                         : std::make_shared<SessionImporter>()),
       queue_(checked(std::move(loader), memory, session_)),
       memory_(std::move(memory)) {
+    previewTimer_.setInterval(50);
+    connect(&previewTimer_, &QTimer::timeout, this, &ModelWindows::deliverPreview);
     connect(&queue_, &OpenQueue::progress, this, &ModelWindows::notify);
     connect(&queue_, &OpenQueue::ready, this, &ModelWindows::publish);
     connect(&queue_, &OpenQueue::failed, this, [this](const QString& message) {
@@ -121,7 +157,9 @@ void ModelWindows::detach(MainWindow* window) {
     for (auto* other : std::as_const(windows_))
         other->windowMenu_->removeAction(window->showWindow_);
     pending_.removeIf([window](const auto& request) { return request.replace == window; });
-    if (current_ && current_->replace == window) {
+    if (current_ && (current_->replace == window || previewTarget_ == window)) {
+        previewTarget_.clear();
+        previewTimer_.stop();
         current_->replace = nullptr;
         cancelling_ = true;
         queue_.cancel();
@@ -164,6 +202,7 @@ void ModelWindows::replace(MainWindow* window, const QString& path, std::optiona
     if (current_ && current_->replace == window) {
         cancelling_ = true;
         queue_.cancel();
+        discardPreview();
     }
     advance();
 }
@@ -173,13 +212,21 @@ void ModelWindows::advance() {
     current_ = pending_.takeFirst();
     const auto file = QFileInfo(current_->path);
     OpenQueue::Loader reader;
-    if (current_->xtMmPerUnit && file.suffix().compare("x_t", Qt::CaseInsensitive) == 0) {
+    const auto suffix = file.suffix().toLower();
+    const auto mode = qgetenv("EASYVIEWER_STEP_PREVIEW");
+    if (session_ && (suffix == "step" || suffix == "stp") && mode != "off" &&
+        (file.size() >= guardedStepBytes || mode == "on") &&
+        (!current_->replace || !current_->replace->viewport()->document()->generation)) {
+        // During a reload the committed document stays usable until success.
+        previews_ = std::make_shared<PreviewMailbox>();
+        reader = checked({}, memory_, session_, previews_);
+        previewTimer_.start();
+    } else if (current_->xtMmPerUnit && suffix == "x_t") {
         // Only the serial worker may consult the session. Each request keeps its own unit.
-        reader = checked([session = session_, factor = *current_->xtMmPerUnit](
+        reader = checked([factor = *current_->xtMmPerUnit](
                              const QString& path, quint64 id, const auto& stop, const auto& step) {
-            if (session) return session->read(path, id, stop, step, nullptr, factor);
             return importXt(path, id, factor, stop, step);
-        }, memory_);
+        }, memory_, session_, {}, *current_->xtMmPerUnit);
     } else if (file.suffix().compare("stl", Qt::CaseInsensitive) == 0) {
         auto* owner = current_->replace ? current_->replace : front();
         const QScopedValueRollback guard(owner->prompting_, true);
@@ -205,10 +252,69 @@ void ModelWindows::advance() {
     notify(tr("正在检查内存…"));
     requestTime_.start();
 #ifdef Q_OS_MACOS
-    const auto suffix = file.suffix().toLower();
     if (suffix == "step" || suffix == "stp") current_->activity = beginStepActivity();
 #endif
-    queue_.open(current_->path, std::move(reader));
+    generation_ = queue_.open(current_->path, std::move(reader));
+}
+
+void ModelWindows::prioritize(MainWindow* target, int node) {
+    if (target == previewTarget_ && previews_ && !cancelling_)
+        previews_->sink.priority.store(node);
+}
+
+MainWindow* ModelWindows::createWindow(MainWindow* owner) {
+    auto* target = new MainWindow(owner->windows_);
+    target->setAttribute(Qt::WA_DeleteOnClose);
+    const auto area = owner->screen()->availableGeometry();
+    const auto size = owner->size().boundedTo(area.size() * .94);
+    auto pos = owner->frameGeometry().topLeft() + QPoint(24,24);
+    if (!area.contains(QRect(pos, size + QSize(0,32)))) pos = area.topLeft() + QPoint(12,12);
+    target->resize(size);
+    target->move(pos);
+    return target;
+}
+
+void ModelWindows::deliverPreview() {
+    if (!current_ || !previews_ || cancelling_ || !queue_.busy() || windows_.isEmpty()) return;
+    StepPreviewPtr frame;
+    {
+        const std::lock_guard lock(previews_->mutex);
+        frame = previews_->latest;
+    }
+    if (!frame || frame->generation != generation_ || !frame->tree || !frame->ready) return;
+    if (systemPressure() != Pressure::Normal || memoryRoom(memory_()) < (192ull << 20)) return;
+    // After a lost drawable the user may have resumed work on the demo.
+    if (previewTarget_ && !temporary_ && !previewTarget_->preview_) previewTarget_.clear();
+    if (!previewTarget_) {
+        auto* owner = current_->replace ? current_->replace : front();
+        const bool occupied = owner->viewport()->document()->generation || owner->measure_->active()
+            || !owner->measure_->pins().isEmpty() || owner->viewport()->clipped() || owner->prompting_;
+        if (occupied && current_->replace) return;
+        temporary_ = occupied;
+        previewTarget_ = temporary_ ? createWindow(owner) : owner;
+        if (temporary_) {
+            previewTarget_->show();
+            previewTarget_->showLoadState(tr("正在准备 STEP 预览…"), false);
+        }
+    }
+    if (!previewTarget_->viewport()->ready()) return;
+    {
+        const std::lock_guard lock(previews_->mutex);
+        if (previews_->latest == frame) previews_->latest.reset();
+    }
+    previewTarget_->showPreview(frame, QFileInfo(current_->path).fileName(), requestTime_);
+    if (previewTarget_ && !previewTarget_->preview_) discardPreview();
+}
+
+void ModelWindows::discardPreview() {
+    previewTimer_.stop();
+    previews_.reset();
+    auto* target = previewTarget_.data();
+    previewTarget_.clear();
+    const bool closeWindow = std::exchange(temporary_, false);
+    if (!target) return;
+    target->endPreview(false);
+    if (closeWindow && windows_.size() > 1) target->close();
 }
 
 void ModelWindows::notify(const QString& stage) {
@@ -227,10 +333,12 @@ void ModelWindows::cancel() {
     pending_.clear();
     if (!current_) return finish(); // The next file may still be waiting for its timer.
     queue_.cancel();
+    discardPreview();
 }
 
 void ModelWindows::fail(const QString& message, ImportError code) {
     if (!current_) return;
+    discardPreview();
     const auto reason = QFileInfo(current_->path).fileName() + "    " + message;
     errors_.append(reason);
     if (QPointer<MainWindow> owner = current_->replace ? current_->replace : front()) {
@@ -241,6 +349,17 @@ void ModelWindows::fail(const QString& message, ImportError code) {
 
 void ModelWindows::publish(DocumentPtr document) {
     if (!current_ || cancelling_ || windows_.isEmpty()) return;
+    previewTimer_.stop();
+    previews_.reset();
+    if (previewTarget_ && !temporary_ && !previewTarget_->preview_) previewTarget_.clear();
+    if (previewTarget_) {
+        auto* target = previewTarget_.data();
+        if (!target->viewport()->ready()) {
+            pendingDisplay_ = true;
+            awaitView(target, std::move(document), false, 0);
+        } else install(target, std::move(document), false);
+        return;
+    }
     auto* owner = current_->replace ? current_->replace : front();
     if (current_->replace && !owner->measure_->pins().isEmpty() && !owner->confirmEndSession(false)) {
         cancelling_ = true;
@@ -250,17 +369,7 @@ void ModelWindows::publish(DocumentPtr document) {
     // Keep the initial window if it still displays the untouched demo.
     const bool create = !current_->replace &&
         (owner->viewport()->document()->generation || !owner->measure_->pins().isEmpty());
-    auto* target = owner;
-    if (create) {
-        target = new MainWindow(owner->windows_);
-        target->setAttribute(Qt::WA_DeleteOnClose);
-        const auto area = owner->screen()->availableGeometry();
-        const auto size = owner->size().boundedTo(area.size() * .94);
-        auto pos = owner->frameGeometry().topLeft() + QPoint(24,24);
-        if (!area.contains(QRect(pos, size + QSize(0,32)))) pos = area.topLeft() + QPoint(12,12);
-        target->resize(size);
-        target->move(pos);
-    }
+    auto* target = create ? createWindow(owner) : owner;
     if (document->guardedDisplay) {
         if (!target->viewport()->ready()) {
             target->show();
@@ -291,22 +400,33 @@ void ModelWindows::awaitView(MainWindow* target, DocumentPtr doc, bool create, i
 }
 
 void ModelWindows::install(MainWindow* target, DocumentPtr document, bool create) {
-    if (document->guardedDisplay) {
-        const auto reason = checkDisplayBudget(memory_(), document->displayTriangleCount,
-                                              document->displayFaceCount, document->nodes.size());
-        if (!reason.isEmpty() || systemPressure() != Pressure::Normal) {
+    const QFileInfo file(current_->path);
+    if (document->guardedDisplay || monitorXt(file)) {
+        const auto budget = [&] {
+            return checkDisplayBudget(memory_(), document->displayTriangleCount,
+                                      document->displayFaceCount, document->nodes.size(), systemPressure());
+        };
+        auto reason = budget();
+        if (target->preview_ && (!reason.isEmpty() || systemPressure() != Pressure::Normal)) {
+            target->endPreview(false);
+            reason = budget();
+        }
+        if (!reason.isEmpty()) {
             if (create) target->deleteLater();
-            fail(reason.isEmpty() ? tr("显示前内存压力过高，已停止本次打开。") : reason, ImportError::ResourceLimit);
+            fail(reason, ImportError::ResourceLimit);
             return;
         }
     }
-    const QFileInfo file(current_->path);
     auto source = file.canonicalFilePath();
     if (source.isEmpty()) source = file.absoluteFilePath();
     if (!target->installDocument(std::move(document), source)) {
         if (create) delete target;
         fail(tr("模型无法显示，请检查原始几何。"));
         return;
+    }
+    if (previewTarget_ == target) {
+        previewTarget_.clear();
+        temporary_ = false;
     }
     if (create) target->show();
     if (target->isMinimized()) target->showNormal();
@@ -323,6 +443,7 @@ void ModelWindows::install(MainWindow* target, DocumentPtr document, bool create
 
 void ModelWindows::finish() {
     if (pendingDisplay_) return;
+    discardPreview();
     current_.reset();
     const bool cancelled = std::exchange(cancelling_, false);
     if (!pending_.isEmpty()) {

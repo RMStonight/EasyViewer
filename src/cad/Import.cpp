@@ -1,16 +1,19 @@
 #include "cad/Import.h"
 #include "cad/StepCache.h"
+#include "cad/StepPreview.h"
 #include "core/ImportPolicy.h"
 #include "core/LocalPath.h"
 #include "cad/GlbImport.h"
 #include "cad/OtherImport.h"
-#include "cad/XtReader.h"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QSysInfo>
 #include <Standard_Version.hxx>
+#ifdef Q_OS_MACOS
+#include <malloc/malloc.h>
+#endif
 
 namespace rcv {
 ImportResult importModel(const QString& path, quint64 generation,
@@ -65,7 +68,7 @@ ImportResult SessionImporter::operator()(const QString& path, quint64 generation
 ImportResult SessionImporter::read(const QString& path, quint64 generation,
                                    const std::function<bool()>& cancelled,
                                    const std::function<void(QString)>& progress, ImportPolicy* policy,
-                                   double xtMmPerUnit) {
+                                   double xtMmPerUnit, const StepPreviewSink* preview) {
     const QFileInfo info(path);
     const auto suffix = info.suffix().toLower();
     const bool isXt = suffix == "x_t";
@@ -74,18 +77,24 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
 
     const QString format = isXt ? QStringLiteral("X_T") : QStringLiteral("STEP");
     const QString xtUnit = isXt ? xtSourceUnit(xtMmPerUnit) : QString{};
-    const auto fromSource = [&] {
-        if (!isXt) return importStep(path, generation, cancelled, progress, policy);
-        return importXt(path, generation, xtMmPerUnit, cancelled, progress);
+    const auto stopped = [&] { return (cancelled && cancelled()) || (policy && policy->stopped()); };
+    const auto fromSource = [&](const StepPreviewSink* sink) -> ImportResult {
+        if (policy && !policy->admitSource(path)) {
+            if (cancelled && cancelled()) return {{}, {}, true, ImportError::Cancelled};
+            return {{}, policy->error(), false, ImportError::ResourceLimit};
+        }
+        if (!isXt) return importStep(path, generation, cancelled, progress, policy, sink);
+        return importXt(path, generation, xtMmPerUnit, stopped, progress);
     };
     if (!isLocalPath(path) || !info.isFile() || info.size() < minimumBytes_ || (isXt && xtUnit.isEmpty()))
-        return fromSource();
-    if (info.size() > (isXt ? xt::MaxBytes : 256 * 1024 * 1024)) {
+        return fromSource(preview);
+    if (!StepCache::acceptsSource(isXt, info.size())) {
         cached_.reset();
-        return fromSource();
+        // The X_T reader rejects oversized input before allocating a buffer.
+        if (isXt) return importXt(path, generation, xtMmPerUnit, stopped, progress);
+        return fromSource(preview);
     }
     const auto ticket = disk_ ? disk_->begin() : StepCache::Ticket{};
-    const auto stopped = [&] { return (cancelled && cancelled()) || (policy && policy->stopped()); };
     const auto abort = [&]() -> ImportResult {
         if (policy && policy->stopped()) return {{}, policy->error(), false, ImportError::ResourceLimit};
         return {{}, {}, true, ImportError::Cancelled};
@@ -124,6 +133,7 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
         if (policy) {
             next->stepTimings.preflightNs = policy->preflightNs;
             next->stepTimings.pausedMs = policy->waitedMs;
+            next->stepTimings.reducedForPressure = policy->reduced();
         }
         next->stepTimings.recovered = previous->stepTimings.recovered;
         next->stepTimings.omitted = previous->stepTimings.omitted;
@@ -135,14 +145,28 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
     }
     cached_.reset();
     std::shared_ptr<Document> next;
+    StepPreviewPtr lastMesh;
+    StepPreviewSink relay;
+    const auto* sink = preview;
+    if (ticket.active && !key.isEmpty() && !isXt && preview && preview->publish) {
+        relay.upstream = preview;
+        relay.publish = [&](StepPreviewPtr frame) {
+            if (frame->stage == StepPreview::Stage::Mesh && frame->finalized) lastMesh = frame;
+            if (!stopped() && stable()) preview->publish(std::move(frame));
+        };
+        sink = &relay;
+    }
     qint64 cacheReadNs = 0;
+    auto fallback = CacheFallback::None;
     if (ticket.active && !key.isEmpty()) {
         if (progress) progress(QStringLiteral("正在检查本地 %1 缓存…").arg(format));
         timer.start();
-        next = disk_->load(ticket, key, stopped, policy, isXt);
+        next = disk_->load(ticket, key, stopped, policy, isXt, generation, sink, fallback);
         cacheReadNs = timer.nsecsElapsed();
-        if (next && (next->sourceFormat != format || (isXt && next->sourceUnit != xtUnit)))
+        if (next && (next->sourceFormat != format || (isXt && next->sourceUnit != xtUnit))) {
             next.reset();
+            fallback = CacheFallback::Unreadable;
+        }
         if (stopped()) return abort();
     }
     if (next) {
@@ -150,22 +174,23 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
         next->fileName = info.fileName();
         if (progress) progress(QStringLiteral("已读取本地 %1 缓存，正在核对源文件…").arg(format));
     } else {
-        auto result = fromSource();
+        auto result = fromSource(sink);
         if (!result.document) return result;
         // Only ref-counted handles are copied. Complete all cache work before
         // publishing the immutable snapshot to the main thread.
         next = std::make_shared<Document>(*result.document);
     }
     auto& stats = next->stepTimings;
+    stats.cacheFallback = fallback;
     stats.cacheReadNs = cacheReadNs;
     if (!key.isEmpty() && next->displayTriangleCount <= 8'000'000) {
         const auto confirmed = hashSource();
         if (stopped()) return abort();
         if (confirmed != digest || !stable()) return changed();
-        if (!stats.diskHit && ticket.active && disk_->enabled()) {
+        if (!stats.diskHit && fallback != CacheFallback::Budget && ticket.active && disk_->enabled()) {
             if (progress) progress(QStringLiteral("正在保存本地 %1 缓存…").arg(format));
             timer.start();
-            stats.cacheBytes = disk_->save(ticket, key, *next, stopped, policy);
+            stats.cacheBytes = disk_->save(ticket, key, *next, stopped, policy, lastMesh.get());
             stats.cacheWriteNs = timer.nsecsElapsed();
         }
         if (stopped()) return abort();
@@ -177,8 +202,16 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
     if (stopped()) return abort();
     stats.fingerprintNs = fingerprintNs;
     if (policy) {
+#ifdef Q_OS_MACOS
+        // Drop serializer tables and preview scratch pages before the GUI
+        // budgets for an additional presentation of the model.
+        lastMesh.reset();
+        if (info.size() >= guardedStepBytes || policy->reduced()) malloc_zone_pressure_relief(nullptr, 0);
+#endif
         stats.preflightNs = policy->preflightNs;
         stats.pausedMs = policy->waitedMs;
+        stats.sourceEstimate = policy->sourceEstimate;
+        stats.reducedForPressure = policy->reduced();
     }
     return {std::move(next), {}};
 }

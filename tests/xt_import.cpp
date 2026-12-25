@@ -390,6 +390,14 @@ void synthetic() {
         QFile f(path);
         check(f.open(QIODevice::WriteOnly) && f.write(contents)==contents.size(),"temporary file");
     };
+    // Exercise the large scratch buffer on a synthetic sheet. Cancel
+    // during chunked I/O, then read again and measure after unmapping.
+    write(xtSample() + QByteArray(16 << 20,' '));
+    int reads = 0;
+    check(importXt(path,1,1000.,[&]{return ++reads == 4;}).cancelled,"large read cancellation");
+    const auto large = importXt(path,2,1000.).document;
+    check(large && large->complete,"large text decode");
+    checkNear(measureBounds(*large,{}).bounds.span(0),30.);
     write(xtSample());
     const auto automatic=importModel(path,1).document;
     check(automatic && automatic->sourceUnit=="m" && automatic->internalUnit=="mm","default X_T metres");

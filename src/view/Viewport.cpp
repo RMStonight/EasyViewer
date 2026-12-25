@@ -3,6 +3,7 @@
 #include "view/PickIndex.h"
 #include "view/PinLayer.h"
 #include "view/GizmoLayer.h"
+#include "view/PreviewLayer.h"
 #include <QToolTip>
 #include <QKeyEvent>
 #include <QAction>
@@ -98,6 +99,33 @@ struct Viewport::Scene {
     BoundaryLines boundaries;
     bool large = false, reduced = false, linesVisible = true;
     double normalCulling = 0., largestPart = 0.;
+    struct Preview {
+        quint64 generation;
+        Handle(Graphic3d_Camera) previousCamera;
+        bool previousFit;
+        PreviewLayer layer;
+        Bnd_Box framed;
+        bool pending = false, userFit = false;
+    };
+    std::optional<Preview> preview;
+
+    // Preserve selection owners, isolation and measurements for cancellation.
+    // View affinity affects drawing only, so all input paths also check preview.
+    void displayCommitted(bool show) {
+        if (!show) {
+            context->ClearDetected(false);
+            if (context->NbSelected()) context->UnhilightSelected(false);
+            pinLayer.clear(context);
+            if (plane) view->RemoveClipPlane(plane);
+        }
+        for (const auto& obj : objects)
+            if (obj && context->IsDisplayed(obj)) context->SetViewAffinity(obj,view,show);
+        for (const auto& mark : inputs) context->SetViewAffinity(mark,view,show);
+        if (show) {
+            if (plane) view->AddClipPlane(plane);
+            if (context->NbSelected()) context->HilightSelected(false);
+        }
+    }
 
     void init(const Handle(Aspect_Window)& surface) {
         window = surface;
@@ -188,6 +216,7 @@ struct Viewport::Scene {
     }
 
     void detail(bool moving, bool edges) {
+        if (preview) return;
         if (moving || reduced) {
             auto settings = viewer->ZLayerSettings(Graphic3d_ZLayerId_Default);
             if (!reduced) normalCulling = settings.CullingSize();
@@ -290,6 +319,7 @@ struct Viewport::Scene {
     }
 
     void updateOverlay(TopAbs_ShapeEnum type) {
+        if (preview) return;
         SnapMarkers markers;
         if (!plane) markers.guides = guides;
         if (isGuide(snap) && context->HasDetected() && visibility && visibility->guide()) {
@@ -316,6 +346,7 @@ struct Viewport::Scene {
     ~Scene() {
         try {
             if (!context.IsNull()) {
+                if (preview) preview->layer.clear(context);
                 gizmo.clear(context);
                 pinLayer.clear(context);
                 context->RemoveAll(false);
@@ -378,8 +409,10 @@ void Viewport::unbind() {
     settleTimer_.stop();
     navigating_ = pinching_ = false;
     drag_ = Drag::None;
+    const auto interrupted = previewing() ? scene_->preview->generation : 0;
     scene_.reset();
     bound_ = 0;
+    if (interrupted && !stopped_) emit previewFailed(interrupted);
 }
 void Viewport::shutdown() {
     stopped_ = true;
@@ -387,6 +420,7 @@ void Viewport::shutdown() {
     document_.reset();
 }
 bool Viewport::ready() const { return scene_ && !scene_->context.IsNull(); }
+bool Viewport::previewing() const { return ready() && scene_->preview.has_value(); }
 Viewport::Stats Viewport::stats() const { return ready() ? scene_->stats : Stats{}; }
 void Viewport::schedule(bool resized) {
     resized_ |= resized;
@@ -450,7 +484,7 @@ void Viewport::render() {
                 return;
             }
             resized_ = false;
-            if (!fresh && autoFit_) fit();
+            if (!fresh && autoFit_) fitVisible();
             scene_->view->ChangeRenderingParams().Resolution =
                 qRound(96. * map.pixelWidth / map.logicalWidth);
             scene_->context->SetPixelTolerance(pickTolerance(map));
@@ -465,25 +499,126 @@ void Viewport::render() {
         const auto next = updateGizmo(false);
         scene_->updateOverlay(pickType_);
         QElapsedTimer draw;
-        if (scene_->stats.objects && !scene_->stats.firstDrawNs) draw.start();
+        if (!previewing() && scene_->stats.objects && !scene_->stats.firstDrawNs) draw.start();
         scene_->view->Redraw();
         if (draw.isValid()) scene_->stats.firstDrawNs = draw.nsecsElapsed();
         layout_ = next;
         if (inside_ && drag_==Drag::None)
             setAxisHover(layout_.contains(hoverPosition_),layout_.hit(hoverPosition_));
+        if (previewing() && std::exchange(scene_->preview->pending,false))
+            emit previewFrameDrawn(scene_->preview->generation);
         emit frameDrawn();
         if (fresh) emit initialized();
     } catch (const Standard_Failure& failure) {
+        if (previewing()) return failPreview();
         qWarning("OCCT initialization or redraw failed: %s", failure.GetMessageString());
         unbind();
         emit failed(tr("无法绘制三维视图，请检查图形环境。"));
     } catch (const std::exception&) {
+        if (previewing()) return failPreview();
         unbind();
         emit failed(tr("视图资源不足。"));
     }
 }
 
+void Viewport::resetPreviewInput() {
+    finishGesture();
+    endNavigation();
+    hoverTimer_.stop();
+    drag_ = Drag::None;
+    pinching_ = false;
+    layout_ = {};
+    unsetCursor();
+}
+
+bool Viewport::showPreview(const StepPreview& next) {
+    if (!ready() || stopped_ || !next.generation || !next.tree || !pixelMap().valid()) return false;
+    if (previewing() && next.generation != scene_->preview->generation) clearPreview();
+    if (!ready()) return false;
+    try {
+        const auto& view = scene_->view;
+        if (!previewing()) {
+            resetPreviewInput();
+            scene_->detail(false,edges_);
+            scene_->preview.emplace(next.generation,new Graphic3d_Camera(view->Camera()),autoFit_);
+            scene_->displayCommitted(false);
+            applyCamera(frame(Orientation::Iso));
+            autoFit_ = true;
+        }
+        auto& preview = *scene_->preview;
+        if (!preview.layer.update(scene_->context,next)) {
+            clearPreview();
+            return false;
+        }
+        if (preview.layer.visible()) {
+            if (autoFit_ && !preview.userFit) {
+                const auto bounds = preview.layer.bounds();
+                if (preview.framed.IsVoid() || preview.framed.IsOut(bounds.CornerMin()) ||
+                    preview.framed.IsOut(bounds.CornerMax())) {
+                    view->FitAll(bounds,.08,false);
+                    preview.framed = bounds;
+                }
+            }
+            view->ZFitAll();
+        }
+        preview.pending = true;
+        schedule();
+        return true;
+    } catch (...) {
+        // A preview is optional. Import may still commit the verified model.
+        clearPreview();
+        return false;
+    }
+}
+
+void Viewport::setPreviewHidden(const QSet<int>& rows) {
+    if (!previewing()) return;
+    try {
+        scene_->preview->layer.setHidden(scene_->context,rows);
+        if (scene_->preview->layer.visible()) scene_->view->ZFitAll();
+        schedule();
+    } catch (...) {
+        failPreview();
+    }
+}
+
+void Viewport::failPreview() {
+    const auto generation = scene_->preview->generation;
+    clearPreview();
+    emit previewFailed(generation);
+}
+
+void Viewport::clearPreview() {
+    if (!previewing()) return;
+    resetPreviewInput();
+    auto preview = std::move(*scene_->preview);
+    scene_->preview.reset();
+    autoFit_ = preview.previousFit;
+    try {
+        preview.layer.clear(scene_->context);
+        scene_->displayCommitted(true);
+        const auto& camera = scene_->view->Camera();
+        preview.previousCamera->SetAspect(camera->Aspect());
+        camera->Copy(preview.previousCamera);
+        schedule();
+    } catch (...) {
+        // Rebind from the committed document if the drawable was lost.
+        unbind();
+        schedule(true);
+    }
+}
+
 bool Viewport::setDocument(DocumentPtr doc) {
+    Handle(Graphic3d_Camera) adopted;
+    const bool fitOnCommit = autoFit_;
+    const bool userFit = previewing() && scene_->preview->userFit;
+    if (previewing()) {
+        if (doc && doc->generation == scene_->preview->generation)
+            adopted = new Graphic3d_Camera(scene_->view->Camera());
+        // No redraw occurs between restoration and the atomic scene switch.
+        // A failed guarded submission then simply leaves the old scene intact.
+        clearPreview();
+    }
     if (!doc || stopped_) return false;
     finishGesture();
     layout_ = {};
@@ -588,12 +723,19 @@ bool Viewport::setDocument(DocumentPtr doc) {
     scene_->setLocalHighlight(type);
     drag_ = Drag::None;
     emit sceneSubmitted(submit.nsecsElapsed());
-    setOrientation(Orientation::Iso);
+    if (adopted) {
+        scene_->view->Camera()->Copy(adopted);
+        autoFit_ = fitOnCommit;
+        if (autoFit_ && !userFit) scene_->view->FitAll(.08,false);
+        scene_->view->ZFitAll();
+        schedule();
+    } else setOrientation(Orientation::Iso);
     emit selectionChanged();
     return true;
 }
 
 bool Viewport::visibleModel() const {
+    if (previewing()) return scene_->preview->layer.visible();
     return ready() && std::any_of(scene_->objects.cbegin(), scene_->objects.cend(),
         [this](const auto& obj){return obj && scene_->context->IsDisplayed(obj);});
 }
@@ -610,6 +752,12 @@ void Viewport::applyCamera(const CameraFrame& pose) {
     orientCamera(*scene_->view->Camera(), pose);
 }
 void Viewport::fit() {
+    // A standard view or an explicit Fit is a user choice even when
+    // auto-fitting on future window resizes remains enabled.
+    if (previewing() && visibleModel()) scene_->preview->userFit = true;
+    fitVisible();
+}
+void Viewport::fitVisible() {
     if (!ready()) return;
     finishGesture();
     endNavigation();
@@ -620,7 +768,8 @@ void Viewport::fit() {
         return;
     }
     autoFit_ = true;
-    scene_->view->FitAll(.08, false);
+    if (previewing()) scene_->view->FitAll(scene_->preview->layer.bounds(),.08,false);
+    else scene_->view->FitAll(.08, false);
     scene_->view->ZFitAll();
     schedule();
 }
@@ -632,7 +781,7 @@ void Viewport::setEdges(bool enabled) {
     schedule();
 }
 void Viewport::captureMeasurements(bool active) {
-    if (measuring_ == active) return;
+    if (previewing() || measuring_ == active) return;
     measuring_ = active;
     clearHover();
     // Entering a tool with the same pick type bypasses setPickType(). Keep
@@ -642,7 +791,7 @@ void Viewport::captureMeasurements(bool active) {
 
 void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
     if (!isGuide(snap) && (type != TopAbs_VERTEX || snap == SnapKind::Midpoint)) snap = SnapKind::Original;
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     if (pickType_ == type && scene_->snap == snap) {
         if (scene_->faceUse != use) clearHover();
         scene_->faceUse = use;
@@ -663,7 +812,7 @@ void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
     }
 }
 void Viewport::clearSelection() {
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     hoverTimer_.stop();
     scene_->context->ClearDetected(false);
     scene_->context->ClearSelected(false);
@@ -672,14 +821,14 @@ void Viewport::clearSelection() {
 }
 
 void Viewport::setPins(const QVector<Pinned>& pins) {
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     scene_->pins = pins;
     schedule();
 }
 
-bool Viewport::clipped() const { return ready() && !scene_->plane.IsNull(); }
+bool Viewport::clipped() const { return ready() && !previewing() && !scene_->plane.IsNull(); }
 void Viewport::setClip(int axis, double position, bool flip) {
-    if (!ready() || (axis >= 0 && document_ && !document_->complete)) return;
+    if (!ready() || previewing() || (axis >= 0 && document_ && !document_->complete)) return;
     hoverTimer_.stop();
     auto& plane = scene_->plane;
     if (axis < 0) {
@@ -704,7 +853,7 @@ void Viewport::setClip(int axis, double position, bool flip) {
 
 void Viewport::showInputs(const Entity& first, const Entity& second, const QVector<Entity>& guides,
                           int precision) {
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     const auto& ctx = scene_->context;
     const bool wasInput = scene_->detectedInputShape();
     for (const auto& obj : scene_->inputs) ctx->Remove(obj, false);
@@ -815,7 +964,7 @@ void Viewport::showInputs(const Entity& first, const Entity& second, const QVect
 
 QSet<int> Viewport::selectedNodes() const {
     QSet<int> nodes;
-    if (ready()) {
+    if (ready() && !previewing()) {
         const auto& ctx = scene_->context;
         for (ctx->InitSelected(); ctx->MoreSelected(); ctx->NextSelected()) {
             auto i = scene_->indices.value(ctx->SelectedInteractive().get(),-1);
@@ -826,7 +975,7 @@ QSet<int> Viewport::selectedNodes() const {
 }
 
 void Viewport::selectNodes(const QSet<int>& nodes) {
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     hoverTimer_.stop();
     auto& ctx = scene_->context;
     ctx->ClearDetected(false);
@@ -843,15 +992,15 @@ void Viewport::selectNodes(const QSet<int>& nodes) {
 }
 
 bool Viewport::isDisplayed(int node) const {
-    return ready() && scene_->objects.value(node) && scene_->context->IsDisplayed(scene_->objects[node]);
+    return ready() && !previewing() && scene_->objects.value(node) && scene_->context->IsDisplayed(scene_->objects[node]);
 }
 
 double Viewport::transparency(int node) const {
-    return ready() && scene_->objects.value(node) ? scene_->objects[node]->Transparency() : 0.;
+    return ready() && !previewing() && scene_->objects.value(node) ? scene_->objects[node]->Transparency() : 0.;
 }
 
 void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparent) {
-    if (!ready()) return;
+    if (!ready() || previewing()) return;
     hoverTimer_.stop();
     auto& ctx = scene_->context;
     ctx->ClearDetected(false);
@@ -876,7 +1025,7 @@ void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparen
 }
 
 void Viewport::focusNodes(const QSet<int>& nodes) {
-    if (!ready() || !document_) return;
+    if (!ready() || previewing() || !document_) return;
     finishGesture();
     endNavigation();
     Bnd_Box box;
@@ -949,7 +1098,7 @@ QImage Viewport::currentFrame() const {
     return image;
 }
 QImage Viewport::captureFrame() {
-    if (!ready() || !isVisible() || size().isEmpty() || gestureActive()) return {};
+    if (!ready() || previewing() || !isVisible() || size().isEmpty() || gestureActive()) return {};
     try {
         hoverTimer_.stop();
         scene_->context->ClearDetected(false);
@@ -965,18 +1114,18 @@ QImage Viewport::captureFrame() {
     }
 }
 Pick Viewport::hovered() const {
-    if (!ready() || !document_) return {};
+    if (!ready() || previewing() || !document_) return {};
     return scene_->pick(scene_->context->DetectedOwner(), document_->generation);
 }
 Pick Viewport::selected() const {
-    if (!ready() || !document_) return {};
+    if (!ready() || previewing() || !document_) return {};
     const auto& ctx = scene_->context;
     ctx->InitSelected();
     return ctx->MoreSelected() ? scene_->pick(ctx->SelectedOwner(), document_->generation) : Pick{};
 }
 
 void Viewport::detect(QPointF p) {
-    if (clipped() || !document_) return;
+    if (previewing() || clipped() || !document_) return;
     auto [x,y] = pixelMap().toPixel(p.x(), p.y());
     if (x < 0) return;
     QElapsedTimer timer;
@@ -1097,7 +1246,7 @@ void Viewport::beginNavigation(bool kinetic) {
         scene_->context->ClearDetected(false);
         emit hoverChanged();
     }
-    if (!scene_->large) return;
+    if (!scene_->large && !previewing()) return;
     if (kinetic) settleTimer_.start(140, this);
     navigating_ = true;
 }
@@ -1175,6 +1324,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* e) {
         setCursor(Qt::ClosedHandCursor);
     }
     if (drag_ == Drag::None) {
+        if (previewing()) return;
         if (!scene_->stats.deferred) detect(pos);
         else if (!clipped() && !hoverTimer_.isActive()) hoverTimer_.start(28, this);
     } else if (drag_ == Drag::Rotate) {
@@ -1215,6 +1365,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* e) {
     auto drag = std::exchange(drag_, Drag::None);
     unsetCursor();
     endNavigation();
+    if (previewing()) return;
     if (ready() && !blockMenu_ && drag == Drag::RightPress && e->button() == Qt::RightButton &&
         (e->position() - start_).manhattanLength() < QApplication::startDragDistance() &&
         !measuring_ && !clipped() && scene_->context->NbSelected() > 0) {

@@ -1,5 +1,7 @@
 #include "cad/StepCache.h"
 #include "cad/StepImport.h"
+#include "cad/StepPreview.h"
+#include "cad/XtReader.h"
 #include "core/ImportPolicy.h"
 #include "core/LocalPath.h"
 
@@ -9,6 +11,7 @@
 #include <QFile>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QUuid>
@@ -21,6 +24,7 @@
 
 #include <BRep_Tool.hxx>
 #include <BinTools_ShapeSet.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -42,9 +46,13 @@ constexpr int DigestSize = 32;
 constexpr auto StepExtension = ".evstep";
 constexpr auto XtExtension = ".evxt";
 constexpr auto StepMagic = "EVSTEP03";
+constexpr auto PreviewMagic = "EVSTEP04";
 constexpr auto XtMagic = "EVXT0001";
 const char* extension(bool xt) { return xt ? XtExtension : StepExtension; }
 const char* magic(bool xt) { return xt ? XtMagic : StepMagic; }
+bool recognized(const QByteArray& header, bool xt) {
+    return header == magic(xt) || (!xt && header == PreviewMagic);
+}
 using Stop = std::function<bool()>;
 
 struct InvalidCache {};
@@ -142,7 +150,14 @@ QString revisionPath(const QDir& dir) {
 }
 
 QString lockPath(const QDir& dir) {
-    return dir.filePath(dir.path() == StepCache::defaultDirectory() ? ".catalog.lock" : ".easyviewer-catalog.lock");
+    const auto path = dir.filePath(dir.path() == StepCache::defaultDirectory() ? ".catalog.lock" : ".easyviewer-catalog.lock");
+#ifdef Q_OS_WIN
+    // QLockFile also calls Win32 directly when removing its lock. Only
+    // extend this internal filename after validating the local directory.
+    return nativeLocalPath(path);
+#else
+    return path;
+#endif
 }
 
 bool acquire(QLockFile& lock, const QDir& dir) {
@@ -180,7 +195,7 @@ bool invalidate(const QDir& dir) {
 // A fixed prefix and bounded UTF-8 basename suffice for the management page.
 // No absolute source path or project directory is written.
 QString nameFromHeader(QFile& file, const QByteArray& key, bool xt) {
-    if (file.read(8) != magic(xt) || file.read(DigestSize) != key) return {};
+    if (!recognized(file.read(8), xt) || file.read(DigestSize) != key) return {};
     quint32 size = 0;
     QDataStream stream(&file);
     stream >> size;
@@ -235,7 +250,7 @@ private:
 
 class Input final : public std::streambuf {
 public:
-    Input(QFile& file, const Stop& stop) : file_(file), start_(file.pos()), end_(file.size() - DigestSize), stop_(stop) {}
+    Input(QFile& file, qint64 end, const Stop& stop) : file_(file), start_(file.pos()), end_(end), stop_(stop) {}
     bool finished() const { return gptr() == egptr() && file_.pos() == end_; }
 private:
     // BinTools peeks at vertex representations and seeks back. Keep those
@@ -311,6 +326,212 @@ int count(QDataStream& in, int maximum, int minimum = 0) {
     in >> value;
     check(in.status() == QDataStream::Ok && value >= minimum && value <= maximum);
     return value;
+}
+
+// EVSTEP04 keeps the exact EVSTEP03 metadata and BinTools payload followed by
+// an optional display-only trailer, its 32-bit length and the whole-file digest.
+// The trailer never supplies topology, units, permissions or selection IDs for
+// measurement. Read it only after checking the entire file's checksum,
+// before the more expensive BinTools deserialization.
+constexpr qint64 MaxMesh = 64 * MiB, MaxTable = 8 * MiB, MaxPreview = MaxMesh + MaxTable;
+constexpr int MaxRows = 30000, MaxTriangles = 4000000, MaxLabel = 16384;
+
+// The key already includes the Qt build ABI (including byte order). Keep
+// positions at full precision and stream contiguous definition arrays once.
+static_assert(sizeof(std::array<double, 3>) == 24 && sizeof(std::array<int, 3>) == 12);
+qint64 meshBytes(qint64 vertices, qint64 triangles) {
+    return vertices * 24 + triangles * 12;
+}
+
+bool finiteCoordinate(double value) {
+    return std::isfinite(value) && !Precision::IsInfinite(value);
+}
+
+bool rigid(const std::array<double, 12>& m) {
+    if (!std::all_of(m.begin(), m.end(), finiteCoordinate)) return false;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            double dot = 0;
+            for (int k = 0; k < 3; ++k) dot += m[i*4+k] * m[j*4+k];
+            if (std::abs(dot - (i == j ? 1. : 0.)) > 1e-8) return false;
+        }
+    }
+    return true;
+}
+
+qint32 writePreview(std::ostream& stream, const StepPreview& frame, const Document& doc,
+                    qint64 room, const Stop& stop) {
+    const auto& rows = frame.tree->nodes;
+    if (rows.size() > doc.nodes.size() || rows.size() > MaxRows
+        || frame.meshes.size() > rows.size()) return 0;
+    QByteArray table;
+    QDataStream out(&table, QIODevice::WriteOnly);
+    out << qint32(rows.size()) << qint32(frame.meshes.size());
+    putBounds(out, doc.bounds);
+    QVector<QString> ids(frame.meshes.size());
+    QVector<int> finalRows;
+    int cursor = 0;
+    qint64 expanded = 0;
+    for (int i = 0; i < rows.size(); ++i) {
+        check(!stop());
+        const auto& row = rows.at(i);
+        if (cursor >= doc.nodes.size() || row.parent < -1 || row.parent >= i) return 0;
+        const int index = cursor++;
+        const auto& node = doc.nodes.at(index);
+        const int parent = row.parent < 0 ? -1 : finalRows.at(row.parent);
+        if (row.id != node.id || parent != node.parent || !rigid(row.world)
+            || row.definition < -1 || row.definition >= frame.meshes.size()
+            || (row.definition < 0 && !node.shape.IsNull())) return 0;
+        finalRows.append(index);
+        if (row.definition >= 0) {
+            auto& id = ids[row.definition];
+            const auto& mesh = frame.meshes.at(row.definition);
+            qint64 triangles = node.displayTriangleCount;
+            bool omitted = node.geometryOmitted;
+            // appendSelectableBodies turns one meshed definition into a
+            // selection parent and consecutive /bodyN leaves. Keep the
+            // original preview instance, verify its final bodies as a unit.
+            if (node.shape.IsNull()) {
+                while (cursor < doc.nodes.size() && doc.nodes.at(cursor).parent == index) {
+                    const auto& child = doc.nodes.at(cursor);
+                    const auto suffix = QStringLiteral("/body%1").arg(cursor - index);
+                    if (child.shape.IsNull() || child.id != node.id + suffix
+                        || child.definitionId != node.definitionId + suffix
+                        || child.localToWorld != node.localToWorld) return 0;
+                    // A surviving solid may be intact even when a sibling is not.
+                    omitted |= child.geometryOmitted;
+                    triangles += child.displayTriangleCount;
+                    if ((cursor & 1023) == 0) check(!stop());
+                    ++cursor;
+                }
+            }
+            if ((!id.isEmpty() && id != node.definitionId) || !mesh
+                || mesh->triangles.size() > triangles
+                || (!mesh->partial && (omitted || mesh->triangles.size() != triangles))) return 0;
+            expanded += mesh->triangles.size();
+            if (expanded > MaxTriangles) return 0;
+            id = node.definitionId;
+        }
+        for (const auto* field : {&node.id, &node.name}) {
+            if (field->size() > MaxLabel) return 0;
+            const auto bytes = field->toUtf8();
+            if (bytes.size() > MaxLabel) return 0;
+            out << qint32(bytes.size());
+            out.writeRawData(bytes.constData(), bytes.size());
+        }
+        out << qint32(row.parent) << qint32(row.definition);
+        for (int k = 0; k < 12; ++k) {
+            const auto value = node.localToWorld.Transformation().Value(k/4+1,k%4+1);
+            if (row.world[k] != value) return 0;
+            out << value;
+        }
+        out << qint32(bool(node.color));
+        if (node.color) putColor(out, *node.color);
+        if (table.size() > MaxTable) return 0;
+    }
+    if (cursor != doc.nodes.size()) return 0;
+    qint64 bytes = 0;
+    for (int i = 0; i < frame.meshes.size(); ++i) {
+        const auto& mesh = frame.meshes.at(i);
+        if (!mesh || ids.at(i).isEmpty() || mesh->positions.isEmpty() || mesh->triangles.isEmpty()
+            || !mesh->lines.isEmpty()) return 0;
+        bytes += meshBytes(mesh->positions.size(), mesh->triangles.size());
+        if (bytes > MaxMesh) return 0;
+        out << qint32(mesh->positions.size()) << qint32(mesh->triangles.size()) << qint32(mesh->partial);
+    }
+    bytes += table.size();
+    if (out.status() != QDataStream::Ok || table.size() > MaxTable || bytes > std::min(MaxPreview, room))
+        return 0;
+    stream.write(table.constData(), table.size());
+    for (const auto& mesh : frame.meshes) {
+        stream.write(reinterpret_cast<const char*>(mesh->positions.constData()), mesh->positions.size()*24);
+        stream.write(reinterpret_cast<const char*>(mesh->triangles.constData()), mesh->triangles.size()*12);
+    }
+    return qint32(bytes);
+}
+
+StepPreviewPtr readPreview(QFile& file, qint64 end, quint64 generation, const Stop& stop) {
+    const auto start = file.pos();
+    QDataStream in(&file);
+    const int rows = count(in, MaxRows, 1), definitions = count(in, rows, 1);
+    Bounds b;
+    getBounds(in, b);
+    auto tree = std::make_shared<PreviewTree>();
+    tree->bounds = {b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]};
+    check(std::all_of(tree->bounds->begin(), tree->bounds->end(), finiteCoordinate));
+    QVector<int> instances(definitions), ancestors;
+    QSet<QString> ids;
+    const auto label = [&] {
+        const int n = count(in, MaxLabel);
+        check(n <= end - file.pos() && file.pos() - start + n <= MaxTable);
+        const auto bytes = file.read(n);
+        check(bytes.size() == n && bytes.isValidUtf8());
+        return QString::fromUtf8(bytes);
+    };
+    for (int i = 0; i < rows; ++i) {
+        check(!stop());
+        PreviewNode row;
+        row.id = label();
+        row.name = label();
+        check(!row.id.isEmpty() && !ids.contains(row.id));
+        ids.insert(row.id);
+        row.parent = count(in, i-1, -1);
+        row.definition = count(in, definitions-1, -1);
+        // Enforce preorder and a bounded depth. A leaf cannot own children.
+        if (i && tree->nodes.last().definition < 0) check(row.parent == i-1);
+        while (!ancestors.empty() && ancestors.last() != row.parent) ancestors.removeLast();
+        check((row.parent < 0 || !ancestors.empty()) && ancestors.size() < 128);
+        if (row.definition < 0) ancestors.append(i);
+        else ++instances[row.definition];
+        for (auto& value : row.world) in >> value;
+        check(rigid(row.world));
+        if (count(in, 1)) {
+            auto color = getColor(in);
+            row.color = {float(color.Red()), float(color.Green()), float(color.Blue())};
+        }
+        tree->nodes.append(std::move(row));
+    }
+    check(tree->nodes.last().definition >= 0);
+    struct Size { int vertices, triangles; bool partial; };
+    QVector<Size> sizes;
+    qint64 total = 0, expanded = 0;
+    for (const int copies : std::as_const(instances)) {
+        const int vertices = count(in, MaxMesh / 24, 1), triangles = count(in, MaxTriangles, 1);
+        sizes.append({vertices, triangles, bool(count(in, 1))});
+        total += meshBytes(vertices, triangles);
+        expanded += qint64(copies) * triangles;
+        check(copies && expanded <= MaxTriangles && total <= MaxMesh);
+    }
+    // Verify all sizes and expansion costs before allocating any vertex arrays.
+    check(file.pos() - start <= MaxTable && total == end - file.pos());
+    auto frame = std::make_shared<StepPreview>();
+    frame->tree = std::move(tree);
+    frame->generation = generation;
+    frame->stage = StepPreview::Stage::Cache;
+    auto read = [&](char* dst, qint64 length) {
+        while (length) {
+            const auto n = std::min(length, MiB);
+            check(!stop() && file.read(dst, n) == n);
+            dst += n;
+            length -= n;
+        }
+    };
+    for (const auto& size : std::as_const(sizes)) {
+        auto mesh = std::make_shared<PreviewMesh>();
+        mesh->partial = size.partial;
+        mesh->positions.resize(size.vertices);
+        mesh->triangles.resize(size.triangles);
+        read(reinterpret_cast<char*>(mesh->positions.data()), qint64(size.vertices) * 24);
+        read(reinterpret_cast<char*>(mesh->triangles.data()), qint64(size.triangles) * 12);
+        for (const auto& p : std::as_const(mesh->positions))
+            check(std::all_of(p.begin(), p.end(), finiteCoordinate));
+        for (const auto& t : std::as_const(mesh->triangles))
+            for (auto i : t) check(i >= 0 && i < size.vertices);
+        frame->meshes.append(std::move(mesh));
+    }
+    check(file.pos() == end && !stop());
+    frame->ready = definitions;
+    return frame;
 }
 
 // BinTools stores a single TShape and location table for the entire assembly.
@@ -480,7 +701,7 @@ std::shared_ptr<Document> decode(const QByteArray& data, BinTools_ShapeSet& shap
 bool managed(const QFileInfo& info, bool xt) {
     if (info.isSymbolicLink() || !info.isFile()) return false;
     QFile file(info.filePath());
-    return file.open(QIODevice::ReadOnly) && file.read(8) == magic(xt);
+    return file.open(QIODevice::ReadOnly) && recognized(file.read(8), xt);
 }
 
 QVector<StepCacheEntry> catalog(const QString& directory) {
@@ -493,7 +714,7 @@ QVector<StepCacheEntry> catalog(const QString& directory) {
         const bool xt = file.suffix() == "evxt";
         if (!validId(id) || file.fileName() != id + extension(xt)) continue;
         QFile input(file.absoluteFilePath());
-        if (!input.open(QIODevice::ReadOnly) || input.peek(8) != magic(xt)) continue;
+        if (!input.open(QIODevice::ReadOnly) || !recognized(input.peek(8), xt)) continue;
         const auto name = nameFromHeader(input, QByteArray::fromHex(id.toLatin1()), xt);
         result.append({id, name.isEmpty() ? QStringLiteral("无法识别的缓存") : name, file.size(), file.lastModified(),
                        xt ? QStringLiteral("X_T") : QStringLiteral("STEP"),
@@ -618,20 +839,31 @@ bool StepCache::erase(const QString& id) {
     return ok;
 }
 
+bool StepCache::acceptsSource(bool xt, qint64 bytes) {
+    return bytes > 0 && bytes <= (xt ? xt::MaxBytes : maxCachedStepSourceBytes);
+}
+
 std::shared_ptr<Document> StepCache::load(const Ticket& ticket, const QByteArray& key,
-                                          const Stop& stop, ImportPolicy* policy, bool xt) const {
-    if (!ticket.active || !usable(ticket.directory)) return {};
+                                          const Stop& stop, ImportPolicy* policy, bool xt,
+                                          quint64 generation, const StepPreviewSink* sink,
+                                          CacheFallback& fallback) const {
+    if (!ticket.active || !enabled() || ticket.session != session_ || !usable(ticket.directory)) return {};
     const QDir dir(ticket.directory);
     const auto id = QString::fromLatin1(key.toHex());
     const QFileInfo info(dir.filePath(id + extension(xt)));
     if (!info.isFile() || info.isSymbolicLink() || info.size() > std::min(MaxFile, ticket.quotaBytes)) return {};
-    if (policy && policy->room() < 64 * MiB + quint64(info.size()) * 3) return {};
+    if (policy && policy->room() < 64 * MiB + quint64(info.size()) * 3) {
+        fallback = CacheFallback::Budget;
+        return {};
+    }
     const Stop abort = [&] {
         return stop() || session_ != ticket.session || !enabled() || (policy && !policy->pauseIfNeeded());
     };
     try {
         QFile file(info.filePath());
-        check(file.open(QIODevice::ReadOnly) && !nameFromHeader(file, key, xt).isEmpty());
+        check(!abort() && file.open(QIODevice::ReadOnly));
+        const bool trailer = !xt && file.peek(8) == PreviewMagic;
+        check(!nameFromHeader(file, key, xt).isEmpty());
         const auto offset = file.pos();
         // No OCCT reader or container decoding runs on an unverified file.
         verifyDigest(file, abort);
@@ -640,24 +872,42 @@ std::shared_ptr<Document> StepCache::load(const Ticket& ticket, const QByteArray
         const int size = count(prefix, MaxMetadata, 1);
         const auto data = file.read(size);
         check(data.size() == size && !abort());
+        const qint64 start = file.pos();
+        qint64 end = file.size() - DigestSize;
+        if (trailer) {
+            end -= 4;
+            check(end > start && file.seek(end));
+            const auto bytes = count(prefix, MaxPreview);
+            check(end - bytes > start);
+            if (bytes && sink && sink->publish &&
+                (!policy || (policy->allowPreview() && policy->room() >= 192 * MiB))) {
+                check(file.seek(end - bytes));
+                auto frame = readPreview(file, end, generation, abort);
+                check(!abort() && ticket.revision == revision(ticket.directory));
+                sink->publish(std::move(frame));
+            }
+            end -= bytes;
+            check(!abort() && file.seek(start));
+        }
         BinTools_ShapeSet shapes;
-        Input buffer(file, abort);
+        Input buffer(file, end, abort);
         std::istream stream(&buffer);
         shapes.Read(stream);
         check(!abort() && stream && buffer.finished() && shapes.NbShapes() > 0);
         auto doc = decode(data, shapes, xt, abort);
-        check(!abort() && doc->guardedDisplay == bool(policy) && ticket.revision == revision(ticket.directory));
+        check(!abort() && doc->guardedDisplay == (!xt && policy) && ticket.revision == revision(ticket.directory));
         doc->stepTimings.diskHit = true;
         doc->stepTimings.cacheBytes = file.size();
         return doc;
     } catch (const InvalidCache&) {
     } catch (const Standard_Failure&) {
     } catch (const std::exception&) {}
+    fallback = CacheFallback::Unreadable;
     return {}; // Invalid or evicted cache. Reimport with all normal safety checks.
 }
 
 qint64 StepCache::save(const Ticket& ticket, const QByteArray& key, const Document& doc,
-                       const Stop& stop, ImportPolicy* policy) const {
+                       const Stop& stop, ImportPolicy* policy, const StepPreview* frame) const {
     if (!ticket.active || ticket.directory.isEmpty() || (policy && policy->room() < 192 * MiB)) return 0;
     const Stop abort = [&] {
         return stop() || session_ != ticket.session || !enabled() || (policy && policy->room() < 64 * MiB);
@@ -681,19 +931,30 @@ qint64 StepCache::save(const Ticket& ticket, const QByteArray& key, const Docume
             shapes.SetWithTriangles(true);
             shapes.SetWithNormals(true);
             const auto data = encode(doc, shapes, abort);
-            QByteArray header = QByteArray(magic(xt)) + key;
+            const bool trailer = !xt && frame && frame->stage == StepPreview::Stage::Mesh
+                && frame->generation == doc.generation && frame->tree
+                && frame->ready > 0 && frame->ready == frame->meshes.size();
+            QByteArray header = QByteArray(trailer ? PreviewMagic : magic(xt)) + key;
             QDataStream prefix(&header, QIODevice::Append);
             prefix << quint32(name.size());
             prefix.writeRawData(name.constData(), name.size());
             prefix << qint32(data.size());
             check(prefix.status() == QDataStream::Ok);
-            Output buffer(file, std::min(MaxFile, ticket.quotaBytes) - DigestSize, abort);
+            const auto limit = std::min(MaxFile, ticket.quotaBytes) - DigestSize;
+            Output buffer(file, limit, abort);
             std::ostream stream(&buffer);
             stream.exceptions(std::ios::badbit | std::ios::failbit);
             stream.write(header.constData(), header.size());
             stream.write(data.constData(), data.size());
             shapes.Write(stream);
             stream.flush();
+            if (trailer) {
+                const auto remaining = limit - file.pos() - 4;
+                const auto bytes = writePreview(stream, *frame, doc, remaining, abort);
+                const auto marker = qToBigEndian(bytes);
+                stream.write(reinterpret_cast<const char*>(&marker), sizeof(marker));
+                stream.flush();
+            }
             check(stream && file.write(buffer.digest()) == DigestSize);
         }
         const auto bytes = file.pos();

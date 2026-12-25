@@ -1,26 +1,42 @@
 #include "cad/Import.h"
 #include "cad/StepCache.h"
+#include "cad/StepPreview.h"
 #include "cad/Measure.h"
 #include "cad/GlbExport.h"
 #include "cad/GlbImport.h"
+#include "core/ImportPolicy.h"
 #ifdef RCV_ENABLE_XT
 #include "xt_sample.h"
 #endif
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QSet>
 #ifdef Q_OS_WIN
+#include "core/LocalPath.h"
+#include <QLockFile>
 #include <QStorageInfo>
 #endif
 #include <QTemporaryDir>
+#include <QtEndian>
+#include <BRep_Builder.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS_Compound.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 using namespace rcv;
@@ -95,6 +111,194 @@ void checkSeparateProcess(const QString& file, const QString& dir) {
     process.start(QCoreApplication::applicationFilePath(), {"--check-hit", file, dir});
     require(process.waitForFinished(30000) && process.exitStatus() == QProcess::NormalExit
             && process.exitCode() == 0, "separate process hit");
+}
+
+void cacheAdmission(const QDir& fixtures, const QTemporaryDir& temp) {
+    constexpr qint64 M = 1ll << 20;
+    require(StepCache::acceptsSource(false,1024*M) && !StepCache::acceptsSource(false,1024*M+1)
+            && StepCache::acceptsSource(true,500*M) && !StepCache::acceptsSource(true,500*M+1)
+            && !StepCache::acceptsSource(true,0) && !StepCache::acceptsSource(false,-1),
+            "cache source limits");
+    // Opt in to the full digest cost. Cancel at the first cache or reader
+    // progress message so the size-only inputs never reach a CAD parser.
+    if (qgetenv("EASYVIEWER_TEST_SOURCE_LIMITS") == "1") {
+        auto store = std::make_shared<StepCache>(temp.filePath("limits"));
+        for (bool xt : {false,true}) {
+            const auto path = temp.filePath(xt ? "limit.x_t" : "limit.stp");
+            for (int extra : {0,1}) {
+                QFile file(path);
+                require(file.open(QIODevice::WriteOnly) && file.resize((xt ? 500 : 1024)*M + extra),
+                        "size test setup");
+                file.close();
+                bool lookup = false, reading = false;
+                const auto result = SessionImporter(1,store)(path,1,[&]{return lookup || reading;},
+                    [&](const QString& message) {
+                        lookup = message.contains("检查本地");
+                        reading = message.contains("读取 STEP");
+                    });
+                require(!result.document && lookup == !extra, "unexpected cache lookup at size limit");
+                if (extra && xt)
+                    require(result.code == ImportError::ResourceLimit && !reading, "oversized X_T read");
+                else
+                    require(result.cancelled && reading == bool(extra), "size probe did not cancel");
+            }
+        }
+        std::cout << "STEP and X_T source limits and digest paths passed\n";
+    }
+#ifdef Q_OS_MACOS
+    const auto path = fixtures.filePath("F02_platform.stp");
+    auto cache = std::make_shared<StepCache>(temp.filePath("guarded"));
+    auto load = [&](quint64 available, Pressure level, quint64 id) {
+        ImportPolicy policy([=]{return MemorySample{8192*M, available, 400*M};},
+                            [=]{return level;},[]{return false;},[](QString){});
+        require(policy.begin(), "guarded start");
+        int frames = 0;
+        StepPreviewSink sink;
+        sink.publish = [&](StepPreviewPtr){ ++frames; };
+        const auto doc = SessionImporter(1,cache).read(path,id,{}, {},&policy,XtDefaultMmPerUnit,&sink).document;
+        require(doc && !policy.stopped() && doc->guardedDisplay, "guarded read");
+        if (level == Pressure::Warning)
+            require(doc->stepTimings.reducedForPressure && !frames, "pressure preview");
+        return doc;
+    };
+    const auto first = load(2048*M, Pressure::Normal, 91);
+    require(first->stepTimings.cacheBytes && first->stepTimings.sourceEstimate, "guarded cold read");
+    // Only 88 MiB is available after both reserves. Enough for this cache,
+    // less than the fixed 96 MiB source cost. No scan or cold gate may run.
+    const auto hit = load((256+256+88)*M, Pressure::Warning, 92);
+    require(hit->stepTimings.diskHit && !hit->stepTimings.sourceEstimate, "cache charged source cost");
+    compare(*first,*hit);
+    require(cache->clear(), "guarded clear");
+    const auto warning = load(2048*M, Pressure::Warning, 93);
+    require(!warning->stepTimings.diskHit && !warning->stepTimings.pausedMs, "warning cold read");
+    require(measure(*warning,MeasureMode::Bounds).ok(), "warning lost precise geometry");
+#else
+    Q_UNUSED(fixtures);
+    Q_UNUSED(temp);
+#endif
+}
+
+void previewCache(const QDir& fixtures, const QTemporaryDir& temp) {
+    const auto file = fixtures.filePath("F02_platform.stp");
+    auto cache = std::make_shared<StepCache>(temp.filePath("with-preview"));
+    QVector<StepPreviewPtr> frames;
+    StepPreviewSink sink;
+    sink.publish = [&](StepPreviewPtr p) { frames.append(std::move(p)); };
+    const auto read = [&](int generation) {
+        frames.clear();
+        return SessionImporter(1, cache).read(file, generation, {}, {}, nullptr, XtDefaultMmPerUnit, &sink).document;
+    };
+    const auto first = read(81);
+    require(first && !frames.empty() && frames.last()->stage == StepPreview::Stage::Mesh
+            && first->stepTimings.cacheBytes > 0, "initial preview cache save");
+    const auto live = frames.last();
+    const auto entries = cache->entries();
+    require(entries.size() == 1 && entries.first().sourceUnit == first->sourceUnit
+            && entries.first().bytes == first->stepTimings.cacheBytes, "preview catalog");
+    const auto entry = QDir(cache->directory()).filePath(entries.first().id + ".evstep");
+    const auto saved = contents(entry);
+    require(saved.startsWith("EVSTEP04"), "preview version");
+    const auto restored = read(82);
+    require(restored && restored->stepTimings.diskHit && frames.size() == 1
+            && frames.first()->stage == StepPreview::Stage::Cache, "cached frame missing");
+    compare(*first, *restored);
+    const auto hit = frames.first();
+    require(hit->generation == 82 && hit->ready == live->ready && hit->meshes.size() == live->meshes.size()
+            && hit->tree->nodes.size() == live->tree->nodes.size(), "cached preview metadata");
+    for (int i = 0; i < hit->tree->nodes.size(); ++i) {
+        const auto& a = hit->tree->nodes[i];
+        const auto& b = live->tree->nodes[i];
+        require(a.id == b.id && a.name == b.name && a.parent == b.parent && a.definition == b.definition
+                && a.world == b.world && a.color == b.color, "cached placement or color changed");
+    }
+    for (int i = 0; i < hit->meshes.size(); ++i) {
+        const auto& a = *hit->meshes[i];
+        const auto& b = *live->meshes[i];
+        require(a.positions == b.positions && a.triangles == b.triangles && a.partial == b.partial
+                && a.lines.empty(), "cached preview mesh changed");
+    }
+    checkSeparateProcess(file, cache->directory());
+    const auto noPreviewHit = [&] {
+        return std::none_of(frames.begin(), frames.end(),
+                            [](const auto& p){ return p->stage == StepPreview::Stage::Cache; });
+    };
+    cache->setEnabled(false);
+    const auto disabled = read(83);
+    require(disabled && !disabled->stepTimings.diskHit && !disabled->stepTimings.cacheBytes
+            && noPreviewHit() && contents(entry) == saved, "disabled cache read or wrote preview");
+    cache->setEnabled(true);
+    bool cancel = false;
+    sink.publish = [&](StepPreviewPtr p) { cancel = p->stage == StepPreview::Stage::Cache; };
+    const auto stopped = SessionImporter(1, cache).read(file, 84, [&]{ return cancel; }, {},
+                                                        nullptr, XtDefaultMmPerUnit, &sink);
+    require(stopped.cancelled && !stopped.document && contents(entry) == saved, "cancel during cache preview");
+    sink.publish = [&](StepPreviewPtr p) { frames.append(std::move(p)); };
+    const auto marker = saved.size()-32-4;
+    const auto length = qFromBigEndian<qint32>(saved.constData()+marker);
+    require(length > 64 && length < marker, "invalid test trailer");
+    const auto start = marker - length;
+    auto corrupt = [&](QByteArray bytes, bool checksum) {
+        if (checksum) {
+            bytes.chop(32);
+            bytes.append(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+        }
+        write(entry, bytes);
+        const auto fallback = read(85);
+        require(fallback && !fallback->stepTimings.diskHit && noPreviewHit(), "invalid cache published");
+    };
+    auto bytes = saved;
+    bytes[start-1] ^= 1; // Digest covers the formal payload before showing even a valid preview.
+    corrupt(bytes, false);
+    bytes = saved;
+    qToBigEndian<qint32>(INT_MAX, bytes.data()+marker);
+    corrupt(bytes, true);
+    bytes = saved;
+    qToBigEndian<qint32>(INT_MAX, bytes.data()+start+56); // Untrusted first label length.
+    corrupt(bytes, true);
+    auto parent = start + 56;
+    for (int i = 0; i < 2; ++i) parent += 4 + qFromBigEndian<qint32>(saved.constData()+parent);
+    bytes = saved;
+    qToBigEndian<qint32>(0, bytes.data()+parent); // Self-reference.
+    corrupt(bytes, true);
+    bytes = saved;
+    bytes.replace(parent+8, 8, QByteArray(8, '\xff')); // Nonfinite placement.
+    corrupt(bytes, true);
+    bytes = saved;
+    bytes.replace(marker-4, 4, QByteArray(4, '\xff')); // Negative final triangle index.
+    corrupt(bytes, true);
+    require(cache->clear() && cache->entries().empty() && !QFile::exists(entry), "clear preview entry");
+    auto legacy = SessionImporter(1, cache)(file, 86).document;
+    require(legacy && contents(entry).startsWith("EVSTEP03") && read(87)->stepTimings.diskHit
+            && frames.empty(), "legacy cache fallback");
+    require(cache->clear() && cache->configure(cache->directory(), saved.size()-length), "quota setup");
+    auto limited = read(88);
+    require(limited && limited->stepTimings.cacheBytes > 0 && limited->stepTimings.cacheBytes <= saved.size()-length
+            && read(89)->stepTimings.diskHit && frames.empty(), "optional preview crowded out geometry");
+
+    // A split definition has formal /bodyN rows with one shared preview.
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, BRepPrimAPI_MakeBox(1.,2.,3.).Shape());
+    builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(5.,0.,0.),4.,2.,3.).Shape());
+    Handle(TDocStd_Document) xde = new TDocStd_Document("BinXCAF");
+    XCAFDoc_DocumentTool::Set(xde->Main());
+    XCAFDoc_DocumentTool::ShapeTool(xde->Main())->AddShape(compound, false);
+    STEPCAFControl_Writer writer;
+    std::ostringstream output;
+    require(writer.Transfer(xde, STEPControl_AsIs)
+            && writer.ChangeWriter().WriteStream(output) == IFSelect_RetDone, "create two-body model");
+    auto multi = QByteArray::fromStdString(output.str());
+    const auto path = temp.filePath("two-bodies.stp");
+    write(path, multi);
+    cache = std::make_shared<StepCache>(temp.filePath("body-cache"));
+    const auto opened = SessionImporter(1, cache).read(path, 90, {}, {}, nullptr, XtDefaultMmPerUnit, &sink).document;
+    frames.clear();
+    const auto fresh = SessionImporter(1, cache).read(path, 91, {}, {}, nullptr, XtDefaultMmPerUnit, &sink).document;
+    require(opened && fresh && fresh->stepTimings.diskHit && frames.size() == 1
+            && frames.first()->stage == StepPreview::Stage::Cache
+            && fresh->nodes.size() == frames.first()->tree->nodes.size() + 2, "body split lost preview");
+    compare(*opened,*fresh);
 }
 
 void roundTrip(const QString& file, const QString& dir) {
@@ -172,10 +376,26 @@ void xtRoundTrip(const QTemporaryDir& temp) {
     const auto entryPath = files.first().filePath();
     auto bytes = contents(entryPath);
     require(!bytes.isEmpty() && !bytes.contains(temp.path().toUtf8()), "X_T stored source path");
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    {
+        // Model a large cache entry on a machine that still has the budget
+        // for the small original. A skipped entry must not be overwritten.
+        constexpr quint64 M = 1ull << 20;
+        require(QFile::resize(entryPath, 16*M), "grow test cache");
+        ImportPolicy policy([]{return MemorySample{8192*M,356*M,400*M};},
+                            []{return Pressure::Normal;},[]{return false;},[](QString){});
+        require(policy.begin(), "X_T guarded start");
+        const auto source = SessionImporter(1,cache).read(file,70,{}, {},&policy).document;
+        require(source && source->stepTimings.cacheFallback == CacheFallback::Budget
+                && !source->stepTimings.cacheBytes && !source->stepTimings.diskHit
+                && QFileInfo(entryPath).size() == 16*M, "X_T low memory fallback");
+    }
+#endif
     bytes[bytes.size() / 2] ^= 1;
     write(entryPath, bytes);
     const auto rebuilt = SessionImporter(1, cache)(file, 66).document;
-    require(rebuilt && !rebuilt->stepTimings.diskHit && rebuilt->stepTimings.cacheBytes > 0, "X_T corrupt fallback");
+    require(rebuilt && !rebuilt->stepTimings.diskHit && rebuilt->stepTimings.cacheBytes > 0
+            && rebuilt->stepTimings.cacheFallback == CacheFallback::Unreadable, "X_T corrupt fallback");
     checkSeparateProcess(file, cache->directory());
     cache->setEnabled(false);
     const auto uncached = SessionImporter(1, cache)(file, 67).document;
@@ -193,6 +413,41 @@ void xtRoundTrip(const QTemporaryDir& temp) {
     const auto collision = SessionImporter(1, cache)(alias, 70).document;
     require(collision && !collision->stepTimings.diskHit && !collision->stepTimings.cacheBytes
             && contents(entryPath) == "unrelated", "overwrote unrelated file with matching cache name");
+}
+
+void xtOffsetRim(const QTemporaryDir& temp) {
+    // The lower trim is a parameter line on a 1 mm offset. The underlying
+    // strip has a real crease across V=.5, away from this planar rim.
+    auto raw = xtSample();
+    raw.replace("30 255 25 25 0 10 26 0 0 +0 0 0 1 0 0", R"XT(133 255 25 25 0 10 26 0 0 +28 0 0 0 .03 0 0 0 1
+ 137 255 28 28 0 0 0 0 0 +29 30 0 0
+ 60 255 29 29 0 0 0 0 0 +VF31 .001 0
+ 134 255 30 30 0 0 0 0 0 +32 0
+ 124 255 31 31 0 0 0 0 0 +33 0
+ 136 255 32 1 2 2 2 4 FFF2 34 35 36
+ 126 255 33 FF1 1 2 3 3 4 2 3 FFF4 3 37 35 38 36 39
+ 45 255 4 34 0 0 1 0
+ 127 255 2 35 2 2
+ 128 255 2 36 0 1
+ 45 18 37 0 0 -.001 0 .01 -.001 0 .02 .001 .03 0 -.001 .03 .01 -.001 .03 .02 .001
+ 127 3 38 2 1 2
+ 128 3 39 0 .5 1)XT");
+    raw.replace("30 26 26 0", "30 255 26 26 0");
+    const auto file = temp.filePath("offset.x_t");
+    write(file, raw);
+    auto cache = std::make_shared<StepCache>(temp.filePath("offset-cache"));
+    const auto first = SessionImporter(1, cache)(file, 73);
+    require(bool(first.document), qPrintable(first.error));
+    require(!first.document->complete && first.document->displayFaceCount == 1
+            && first.document->stepTimings.cacheBytes > 0, "offset preview absent");
+    const auto restored = SessionImporter(1, cache)(file, 74).document;
+    require(restored && restored->stepTimings.diskHit, "temporary offset persisted");
+    compare(*first.document, *restored);
+    const auto& part = restored->nodes.at(1);
+    TopExp_Explorer face(part.shape, TopAbs_FACE);
+    require(face.More() && part.analyticSupports && part.analyticSupports->Contains(face.Current())
+            && part.measurementGeometry && !part.measurementGeometry->Contains(face.Current()),
+            "offset rim promoted to a precise face");
 }
 
 void xtPartial(const QTemporaryDir& temp) {
@@ -237,12 +492,16 @@ void recovery(const QDir& fixtures, const QTemporaryDir& temp) {
     const auto path = temp.filePath("部分装配.STEP");
     write(path, raw);
     auto cache = std::make_shared<StepCache>(temp.filePath("partial"));
-    const auto original = SessionImporter(1, cache)(path, 41).document;
-    const auto restored = SessionImporter(1, cache)(path, 42).document;
+    StepPreviewSink sink;
+    StepPreviewPtr preview;
+    sink.publish = [&](StepPreviewPtr p) { if (p->stage == StepPreview::Stage::Cache) preview = std::move(p); };
+    const auto original = SessionImporter(1, cache).read(path, 41, {}, {}, nullptr, XtDefaultMmPerUnit, &sink).document;
+    const auto restored = SessionImporter(1, cache).read(path, 42, {}, {}, nullptr, XtDefaultMmPerUnit, &sink).document;
     require(original && restored && restored->stepTimings.diskHit && restored->recovery
             && restored->recovery->affectedInstances == 2 && restored->canMeasure() && !restored->complete,
             "partial model not restored");
     compare(*original, *restored);
+    require(preview && preview->generation == 42, "partial cache preview missing");
     require(!measure(*restored, MeasureMode::Bounds).ok(), "partial overall bounds allowed");
     int allowed = 0, denied = 0;
     for (int i = 0; i < restored->nodes.size(); ++i) {
@@ -252,6 +511,8 @@ void recovery(const QDir& fixtures, const QTemporaryDir& temp) {
         require(edges.More(), "no edge");
         const auto result = measure(*restored, MeasureMode::EdgeLength, {42, i, edges.Current()});
         if (node.geometryOmitted) {
+            require(preview->meshes.at(preview->tree->nodes.at(i).definition)->partial,
+                    "partial flag lost on cache preview");
             require(!result.ok() && node.measurementGeometry && node.measurementGeometry->IsEmpty(),
                     "recovered sheet became measurable");
             ++denied;
@@ -368,7 +629,31 @@ void management(const QDir& fixtures, const QTemporaryDir& temp) {
 }
 
 #ifdef Q_OS_WIN
-void windowsCachePaths(const QTemporaryDir& temp) {
+void windowsCachePaths(const QTemporaryDir& temp, const QDir& fixtures) {
+    const auto deep = temp.filePath(QString("中文 路径 Ω/").repeated(32) + "缓存");
+    require(deep.size() > 260 && QDir().mkpath(deep), "create long directory");
+    const auto source = QDir(deep).filePath("安装板.step");
+    write(source, contents(fixtures.filePath("F01_mount.step")));
+    auto store = std::make_shared<StepCache>(deep);
+    const auto lock = QDir(deep).filePath(".easyviewer-catalog.lock");
+    QLockFile busy(nativeLocalPath(lock));
+    require(busy.tryLock(), "hold catalog lock");
+    const auto locked = SessionImporter(1,store)(source,1).document;
+    require(locked && !locked->stepTimings.cacheBytes && store->entries().isEmpty(),
+            "catalog contention must leave source usable");
+    busy.unlock();
+    require(!QFileInfo::exists(lock), "long catalog lock not released");
+    const auto saved = SessionImporter(1,store)(source,2).document;
+    require(saved && saved->stepTimings.cacheBytes && store->entries().size()==1
+            && !QFileInfo::exists(lock), "long cache path");
+    const auto entry = QDir(deep).filePath(store->entries().first().id + ".evstep");
+    const auto original = QFile::permissions(entry);
+    require(QFile::setPermissions(entry,QFileDevice::ReadOwner), "read-only cache");
+    const auto hit = SessionImporter(1,store)(source,3).document;
+    require(QFile::setPermissions(entry,original) && hit && hit->stepTimings.diskHit,
+            "read-only cache miss");
+    compare(*saved,*hit);
+
     StepCache cache(temp.filePath("local"));
     require(!cache.configure("//server/share/EasyViewerCache", 1024)
             && !cache.configure(temp.filePath("cache:stream"), 1024), "invalid Windows cache path");
@@ -497,17 +782,20 @@ int main(int argc, char** argv) {
         QTemporaryDir temp;
         require(temp.isValid() && argc == 2, "setup");
         const QDir fixtures(app.arguments().at(1));
+        cacheAdmission(fixtures, temp);
         for (auto name : {"F01_mount.step", "F02_platform.stp", "F03_inch.step", "F09_array.step"})
             roundTrip(fixtures.filePath(name), temp.filePath(QString(name) + "-cache"));
+        previewCache(fixtures, temp);
         recovery(fixtures, temp);
         management(fixtures, temp);
         faceColors(fixtures, temp);
 #ifdef RCV_ENABLE_XT
         xtRoundTrip(temp);
         xtPartial(temp);
+        xtOffsetRim(temp);
 #endif
 #ifdef Q_OS_WIN
-        windowsCachePaths(temp);
+        windowsCachePaths(temp, fixtures);
 #endif
         configureCache(fixtures, temp);
         return 0;

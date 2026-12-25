@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QPointer>
 #include <QElapsedTimer>
+#include <QTimer>
 #include <optional>
 
 class QFileInfo;
@@ -16,6 +17,7 @@ class StepCache;
 class SessionImporter;
 class StepCacheDialog;
 class ImportActivity;
+struct PreviewMailbox;
 
 // All model windows in the application share this one serial import queue.
 // Each top-level widget owns its own view, measurement session and UI state.
@@ -31,6 +33,7 @@ public:
                  std::optional<double> xtMmPerUnit = std::nullopt);
     bool busy() const { return current_.has_value() || !pending_.isEmpty(); }
     void cancel();
+    void prioritize(MainWindow* target, int node);
     bool isSource(const QFileInfo& target) const;
 
 private:
@@ -51,6 +54,14 @@ private:
     QList<Request> pending_;
     std::optional<Request> current_;
     QElapsedTimer requestTime_;
+    std::shared_ptr<PreviewMailbox> previews_;
+    QPointer<MainWindow> previewTarget_;
+    QTimer previewTimer_;
+    quint64 generation_ = 0;
+    bool temporary_ = false;
+    MainWindow* createWindow(MainWindow* owner);
+    void deliverPreview();
+    void discardPreview();
     QStringList errors_;
     bool pendingDisplay_ = false;
     void awaitView(MainWindow*, DocumentPtr, bool create, int attempts);

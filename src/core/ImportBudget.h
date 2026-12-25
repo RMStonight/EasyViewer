@@ -22,8 +22,12 @@ MemorySample systemMemory();
 quint64 memoryReserve(quint64 physical);
 quint64 memoryRoom(const MemorySample&);
 inline constexpr qint64 guardedStepBytes = 64ll << 20;
+inline constexpr qint64 maxCachedStepSourceBytes = 1ll << 30;
 enum class Pressure { Normal, Warning, Critical, Unknown };
 Pressure systemPressure();
+// Extra headroom for a guarded operation under macOS memory pressure.
+inline constexpr quint64 warningHeadroom = 256ull << 20;
+quint64 warningRoom(quint64 room);
 
 // Cumulative host ticks and process CPU time sampled together. A zero
 // processor count means no reliable sample was available.
@@ -78,7 +82,9 @@ int xtThreadBudget(int jobs, quint64 serialBytes, int activeWorkers, const Memor
 
 // Empty means the request fits the current budget. Check again for each
 // file and for the expanded display geometry before submitting it to AIS.
+quint64 importEstimate(const QString& extension, qint64 fileBytes);
 QString checkImportBudget(const MemorySample&, const QString& extension, qint64 fileBytes);
-QString checkDisplayBudget(const MemorySample&, qint64 triangles, qint64 faces, qint64 occurrences);
+QString checkDisplayBudget(const MemorySample&, qint64 triangles, qint64 faces, qint64 occurrences,
+                           Pressure pressure = Pressure::Normal);
 
 } // namespace rcv

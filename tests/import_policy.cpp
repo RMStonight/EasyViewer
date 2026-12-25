@@ -10,8 +10,16 @@ int main() {
     require(memoryRoom(m) == 2560*M);
     require(!checkImportBudget(m,"step",200*M).isEmpty());
     require(StepProfile{1800000,40000,10000}.forecast(200*M) <= memoryRoom(m));
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    require(StepProfile{3300000,82000,61000}.forecast(330*M) > 2300*M);
+    require(StepProfile{3300000,82000,61000}.forecast(330*M) < 3300*M);
+    require(StepProfile{1,1,0}.forecast(1024*M) == (256 + 7*1024)*M);
+    require(!StepProfile{1,1,0}.forecast(1024*M+1));
+    require(!StepProfile{std::numeric_limits<quint64>::max(),1,0}.forecast(1024*M));
+#else
     require(!StepProfile{1800000,40000,10000}.forecast(321*M));
     require(!StepProfile{4000000,40000,10000}.forecast(200*M));
+#endif
     require(!StepProfile{}.forecast(200*M));
     m.available = 724*M;
     require(checkDisplayBudget(m,1048576,32768,256).isEmpty());
@@ -66,6 +74,40 @@ int main() {
     // Exercise the streaming preflight across a buffer boundary with no CAD file.
     QTemporaryFile input;
     require(input.open());
+#ifdef Q_OS_MACOS
+    {
+        // A persistent warning is compatible with a bounded source read,
+        // conversion, batch and display. The cushion must be charged once.
+        std::atomic<Pressure> level = Pressure::Warning;
+        std::atomic<quint64> used = 1024*M;
+        ImportPolicy reduced([&] { return MemorySample{8192*M,4096*M,used.load()}; },
+                             [&] {return level.load();},[]{return false;},[](QString){});
+        require(reduced.admit(input.fileName(),false) && reduced.reduced());
+        require(reduced.room() == (4096-256-256)*M && reduced.waitedMs == 0);
+        require(!reduced.allowPreview() && reduced.batchTarget() <= 256);
+        reduced.setTransferring(true);
+        used += 512*M;
+        require(reduced.checkpoint("transfer",1024*M) && reduced.pauseIfNeeded());
+        reduced.setTransferring(false);
+        require(reduced.checkpoint("mesh",128*M) && !reduced.stopped());
+        require(reduced.threadLimit(StepOperation::Mesh,512,8,4) == 1);
+        level = Pressure::Normal;
+        require(reduced.checkpoint("resume",64*M) && reduced.allowPreview());
+        require(reduced.threadLimit(StepOperation::Mesh,512,8,4) == 1);
+        require(reduced.threadLimit(StepOperation::Mesh,512,8,4) == 2);
+        level = Pressure::Critical;
+        require(!reduced.checkpoint("end",0) && reduced.stopped());
+    }
+    {
+        MemorySample exact{16384*M,(724+256)*M,1024*M};
+        require(checkDisplayBudget(exact,1048576,32768,256,Pressure::Warning).isEmpty());
+        require(!checkDisplayBudget(exact,1,1,1,Pressure::Critical).isEmpty());
+        require(!checkDisplayBudget(exact,1,1,1,Pressure::Unknown).isEmpty());
+        --exact.available;
+        require(!checkDisplayBudget(exact,1048576,32768,256,Pressure::Warning).isEmpty());
+        require(checkDisplayBudget(exact,1048576,32768,256,Pressure::Normal).isEmpty());
+    }
+#else
     {
         // A warning can otherwise pin an entire STEP session until timeout.
         // Only a serial transfer already in flight has bounded headroom.
@@ -91,6 +133,7 @@ int main() {
         level = Pressure::Warning;
         require(!limited.checkpoint("convert",0) && !limited.limitedTransfer() && limited.stopped());
     }
+#endif
     {
         // Reclaimed pages must not inflate the amount left under the
         // original process ceiling. The sampler shares this same limit.
@@ -121,7 +164,30 @@ int main() {
         return policy.admit(input.fileName(),true);
     };
     require(!checkImportBudget(m,"step",input.size()).isEmpty() && scan());
-    require(input.write("'",1)==1 && input.flush() && !scan());
     m.physical = 8192*M;
+#ifdef Q_OS_MACOS
+    require(scan());
+#else
     require(!scan());
+#endif
+    m.physical = 16384*M;
+    require(input.write("'",1)==1 && input.flush() && !scan());
+#ifdef Q_OS_WIN
+    // Neither the source length nor record count should reject an otherwise
+    // affordable structural estimate. Exercise the real streaming gate.
+    require(input.resize(0) && input.seek(0));
+    const auto line = QByteArray("ADVANCED_FACE();");
+    require(input.write(line)==line.size());
+    block = QByteArray("CARTESIAN_POINT('',(0.,0.,0.));\n").repeated(10000);
+    for (int i=0; i<321; ++i) require(input.write(block)==block.size());
+    block.fill(' ', M);
+    block[0] = ';';
+    while (input.size() <= 320*M) require(input.write(block)==block.size());
+    require(input.flush());
+    m.available = 3584*M;
+    ImportPolicy large([&]{return m;},[]{return Pressure::Normal;},[]{return false;},[](QString){});
+    require(importEstimate("step",input.size()) > memoryRoom(m));
+    require(large.admit(input.fileName(),false));
+    require(large.sourceEstimate == 256*M + quint64(input.size())*7);
+#endif
 }

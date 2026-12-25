@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QSet>
+#include <QHash>
 #include <QVector>
 #include <Qt>
 #include <optional>
@@ -85,6 +86,20 @@ public:
     void showAll() {
         snapshot_.reset();
         hidden_.clear();
+        aggregate();
+    }
+
+    // A preview occurrence may become the parent of several selectable
+    // bodies. Move only explicit visibility state, never a provisional pick.
+    void inheritHidden(const Visibility& old, const QHash<int,int>& matched) {
+        const auto remap = [&](const QSet<int>& source) {
+            QSet<int> targets;
+            for (int i : source)
+                if (auto it = matched.constFind(i); it != matched.cend()) targets.insert(it.value());
+            return leaves(targets);
+        };
+        hidden_ = remap(old.hidden_);
+        if (old.snapshot_) snapshot_ = remap(*old.snapshot_);
         aggregate();
     }
 
