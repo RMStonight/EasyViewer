@@ -57,7 +57,9 @@
 #include <StepRepr_SpecifiedHigherUsageOccurrence.hxx>
 #include <StepVisual_StyledItem.hxx>
 #include <StepRepr_ShapeAspect.hxx>
+#include <StepShape_ClosedShell.hxx>
 #include <StepShape_EdgeCurve.hxx>
+#include <StepShape_Face.hxx>
 #include <StepShape_FaceBound.hxx>
 #include <StepShape_FaceSurface.hxx>
 #include <StepShape_ManifoldSolidBrep.hxx>
@@ -225,7 +227,7 @@ StepIssues checkRecords(const Interface_CheckIterator& checks, Document& doc, Br
     StepIssues issues;
     const Failure invalid{ImportError::InvalidInput, "STEP 中有无法可靠解析的记录，请检查模型或重新导出。"};
     bool warnings = false;
-    int degreeUnits = 0, missingCurves = 0;
+    int degreeUnits = 0, missingCurves = 0, topologyErrors = 0;
     for (checks.Start(); checks.More(); checks.Next()) {
         indicator.check();
         const auto& check = checks.Value();
@@ -234,11 +236,37 @@ StepIssues checkRecords(const Interface_CheckIterator& checks, Document& doc, Br
         warnings = warnings || check->NbWarnings() > 0;
         if (!check->NbFails())
             continue;
-        // Match both the typed entity and its sole failing field. OCCT can
+        // Match both the typed entity and the failing field. OCCT can
         // transfer bad coordinates as zeros, so a successful transfer alone
         // does not justify accepting other errors (including global errors).
-        if (checks.Number() <= 0 || check->NbFails() != 1 || check->NbWarnings())
+        if (checks.Number() <= 0 || check->NbWarnings())
             throw invalid;
+        auto record = [&](StepIssue issue) {
+            const int label = model->IdentLabel(check->Entity());
+            if (label<=0 || check->NbFails()>4096-topologyErrors
+                || !issues.emplace(label,std::move(issue)).second) throw invalid;
+            topologyErrors += check->NbFails();
+        };
+        if (const auto shell = Handle(StepShape_ClosedShell)::DownCast(check->Entity())) {
+            // Multiple errors are admissible only in this one list. A null
+            // handle by itself cannot tell us the actual referenced type.
+            if (!shell->CfsFaces() || shell->NbCfsFaces()>500000 || check->NbFails()>4096-topologyErrors)
+                throw invalid;
+            StepIssue issue(StepIssue::ShellMember);
+            for (int i=1; i<=shell->NbCfsFaces(); ++i) {
+                if (i%4096==0) indicator.check();
+                if (shell->CfsFacesValue(i)) continue;
+                const int failure = int(issue.badFaceSlots.size())+1;
+                if (failure>check->NbFails() || QByteArrayView(check->CFail(failure)) !=
+                    "Parameter n0." + QByteArray::number(i) + " (face) : Entity has illegal type")
+                    throw invalid;
+                issue.badFaceSlots.push_back(i);
+            }
+            if (int(issue.badFaceSlots.size())!=check->NbFails()) throw invalid;
+            record(std::move(issue));
+            continue;
+        }
+        if (check->NbFails()!=1) throw invalid;
         const QByteArrayView message(check->CFail(1));
         const auto angle = Handle(ConversionAngle)::DownCast(check->Entity());
         if (angle && message.endsWith("(dimensions) not an Entity")) {
@@ -247,10 +275,6 @@ StepIssues checkRecords(const Interface_CheckIterator& checks, Document& doc, Br
             ++degreeUnits;
             continue;
         }
-        auto record = [&](StepIssue issue) {
-            int label = model->IdentLabel(check->Entity());
-            if (label<=0 || issues.size()>=4096 || !issues.emplace(label,issue).second) throw invalid;
-        };
         if (Handle(StepShape_OrientedEdge)::DownCast(check->Entity())
             && message.endsWith("(edge_element) : Entity has illegal type")) {
             record(StepIssue::EdgeElement);
@@ -634,7 +658,7 @@ public:
         if (result_.recovery) {
             const auto& t=*result_.recovery;
             if (!result_.displayFaceCount || !t.affectedInstances || t.retained>t.submitted) throw UnsafeTopology{};
-            result_.warnings.prepend(QStringLiteral("部分模型 · %1 处边界错引，%2 条缺曲线边。直接影响 %3 个面，隔离 %4 个实体、%5 个开壳。"
+            result_.warnings.prepend(QStringLiteral("部分模型 · %1 处边界错引，%2 条缺曲线边。排除 %3 个边界损坏的面，隔离 %4 个实体、%5 个开壳。"
                 "片体候选 %6 面，送入转换 %7 面，确认保留 %8 面。%9 个零件实例标记为不完整。恢复片体仅供查看，不能测量或构造辅助几何。")
                 .arg(t.wrongReferences).arg(t.missingCurves).arg(t.badFaces).arg(t.solids).arg(t.openShells)
                 .arg(t.candidates).arg(t.submitted).arg(t.retained).arg(t.affectedInstances));
@@ -1175,9 +1199,16 @@ ImportResult importStep(const QString& path, quint64 generation,
                 result->guardedDisplay=policy!=nullptr;
                 result->complete=false;
                 auto& t=result->recovery.emplace();
-                for (auto [id,issue]:issues) {
-                    if (issue==StepIssue::MissingCurve) ++t.missingCurves;
+                for (const auto& [id,issue]:issues) {
+                    if (issue.kind==StepIssue::MissingCurve) ++t.missingCurves;
+                    else if (issue.kind==StepIssue::ShellMember) t.wrongReferences += int(issue.badFaceSlots.size());
                     else ++t.wrongReferences;
+                }
+                if (plan.closedShells) {
+                    result->warnings.append(QStringLiteral("已隔离 %1 个面列表误指向边环的闭壳。按原始边配对和连通性找回 %2 个失去引用的面，作为片体候选。")
+                                            .arg(plan.closedShells).arg(plan.detachedFaces));
+                    if (plan.nestedEdges)
+                        result->warnings.append(QStringLiteral("另有 %1 处有向边嵌套引用，已排除相关面。").arg(plan.nestedEdges));
                 }
                 t.badFaces=plan.badFaces;
                 t.solids=plan.solids;

@@ -97,6 +97,7 @@ ctest --test-dir build/dev --output-on-failure
 ## 0.1.12 大型 STEP 与交互坐标轴
 
 - `step_import` 对临时合成件分别注入有向边及边环错引，检查稀疏标签、字符串与注释、共享定义、完好兄弟、混合错误拒绝、源变化、取消、缓存权限、GLB 缺失标记与回读。`stepBoundaryPreview` 经主窗口检查权限、翻面、截图。
+- 闭壳恢复在 `step_import` 中复用合成装配，分别核对多槽错引、无引用面归属、反向边界、无关面、嵌套边、受损实例数、完好件权限和关闭恢复。X_T 在 `xt_reader`、`xt_import` 中核对 28101、30000 两套交线布局，错位、头与正文不一致和未知版本应拒绝，采样边界须保留精测限制。
 - `gizmoNavigation` 以 36 组不同视向、六组正反往返检查点选。正端常绘，负端仅当前悬停可见，截图不保留悬停。覆盖静止指针、双击、拖动和 Esc，重叠按前后顺序选取。
 
 - 在登录桌面按 [RUN.md](../RUN.md) 构建。`ctest --preset release -R 'step_mesh_plan|import_policy|navigation_gizmo'` 覆盖拓扑复用、跨批取消与覆盖计数、压力恢复和拒绝、流式扫描边界、标准与随机方向投影。保留原 9 个输入和 50 项数值基线。

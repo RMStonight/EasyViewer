@@ -345,6 +345,112 @@ void testWrongReference(const QDir& fixtures, const QTemporaryDir& dir) {
     require(intact==1 && affected==2,"recovery affected unrelated definition");
 }
 
+// A surface model may contain a CLOSED_SHELL directly. Corrupt several
+// non-adjacent member slots with loops belonging to the intact base plate.
+void testShellMembers(const QDir& fixtures, const QTemporaryDir& dir) {
+    QFile f(fixtures.filePath("F02_platform.stp"));
+    require(f.open(QIODevice::ReadOnly),"read shell member control");
+    const auto source=f.readAll();
+    const QByteArray type="ADVANCED_BREP_SHAPE_REPRESENTATION";
+    const auto rep=source.lastIndexOf(type);
+    const auto solid=source.indexOf("MANIFOLD_SOLID_BREP(",rep);
+    const auto shell=source.indexOf(" = CLOSED_SHELL",solid);
+    const auto first=source.indexOf('#',shell), end=source.indexOf(')',first);
+    require(rep>0 && solid>rep && shell>solid && first>shell && end>first,"shared shell control");
+    auto label=[&](qsizetype at) {
+        const auto id=source.lastIndexOf('#',at);
+        require(at>0 && id>=0 && id<at,"missing control label");
+        return source.mid(id,at-id);
+    };
+    const auto shellId=label(shell);
+    const auto loop=source.indexOf(" = EDGE_LOOP");
+    const auto next=source.indexOf(" = EDGE_LOOP",loop+1);
+    const auto last=source.indexOf(" = EDGE_LOOP",next+1);
+    require(loop>0 && next>loop && last>next && last<rep,"intact sibling loops");
+    auto members=source.mid(first,end-first).split(',');
+    require(members.size()>=5,"shared shell faces");
+    members.front()=label(loop);
+    members.back()=label(last);
+    auto damage=[&](qsizetype middle) {
+        auto raw=source;
+        members[2]=label(middle);
+        raw.replace(first,end-first,members.join(",\n"));
+        raw.replace(solid,raw.indexOf(';',solid)-solid,"SHELL_BASED_SURFACE_MODEL('',("+shellId+"))");
+        raw.replace(rep,type.size(),"SHAPE_REPRESENTATION");
+        return raw;
+    };
+    const auto raw=damage(next);
+    const auto path=writeFile(dir,"shell-members.step",raw);
+    const auto doc=importStep(path,303).document;
+    require(doc && doc->recovery && !doc->complete && doc->canMeasure() &&
+            doc->recovery->wrongReferences==3 && doc->recovery->affectedInstances==2 &&
+            !measureBounds(*doc,{}).ok(),"shell errors must count slots separately from instances");
+    require(doc->recovery->submitted==members.size() && doc->recovery->retained==members.size(),
+            "uniquely paired source faces were not retained as sheets");
+    int intact=0, affected=0;
+    for (int i=0;i<doc->nodes.size();++i) {
+        const auto& node=doc->nodes.at(i);
+        if (node.shape.IsNull()) continue;
+        if (node.geometryOmitted) {
+            checkSheet(*doc,i);
+            ++affected;
+        } else {
+            require(doc->stepAccess(node)==StepAccess::Full && measureBounds(*doc,{i}).ok(),
+                    "loop owner lost exact geometry");
+            ++intact;
+        }
+    }
+    require(affected==2 && intact==1,"misdirected loop affected its owner");
+
+    // A face outside all shells uses the same base-plate loop as one of
+    // the bad links. That alone must not put it into either shared block.
+    const auto face=raw.indexOf(" = ADVANCED_FACE");
+    const auto stop=raw.indexOf(';',face);
+    require(face>0 && stop>face && stop<loop,"base face control");
+    auto decoy=raw;
+    decoy.insert(raw.lastIndexOf("ENDSEC;"),"#900001"+raw.mid(face,stop-face+1)+"\n");
+    const auto withDecoy=importStep(writeFile(dir,"unrelated-face.step",decoy),304).document;
+    require(withDecoy && withDecoy->recovery &&
+            withDecoy->recovery->submitted==doc->recovery->submitted &&
+            withDecoy->displayFaceCount==doc->displayFaceCount,"unrelated face entered shell preview");
+
+    // Reversing just one detached boundary preserves the geometric edge
+    // names but destroys the opposite-use proof. Keep only direct members.
+    auto reversed=raw;
+    const auto bound=reversed.indexOf(" = FACE_BOUND(",shell);
+    const auto sense=reversed.indexOf('.',bound);
+    require(bound>shell && sense>bound && sense<reversed.indexOf(';',bound),"face sense control");
+    reversed[sense+1]=reversed[sense+1]=='T' ? 'F' : 'T';
+    const auto unpaired=importStep(writeFile(dir,"unpaired.step",reversed),306).document;
+    require(unpaired && unpaired->recovery && unpaired->recovery->submitted==members.size()-3,
+            "detached face with inconsistent orientation accepted");
+
+    // An oriented edge can pass type checking while aliasing another
+    // oriented edge. Isolate the user, never the referenced base plate.
+    auto nested=raw;
+    const auto foreign=source.indexOf(" = ORIENTED_EDGE(");
+    const auto direct=nested.indexOf(members[1].trimmed()+" = ADVANCED_FACE",shell);
+    const auto use=nested.indexOf(" = ORIENTED_EDGE(",direct);
+    const auto ref=nested.indexOf('#',use);
+    require(foreign>0 && foreign<rep && direct>shell && use>direct && ref>use,"nested edge control");
+    nested.replace(ref,nested.indexOf(',',ref)-ref,label(foreign));
+    const auto mixedShell=importStep(writeFile(dir,"nested-edge.step",nested),307).document;
+    require(mixedShell && mixedShell->recovery && mixedShell->recovery->badFaces==1 &&
+            mixedShell->recovery->submitted==members.size()-4 && mixedShell->canMeasure() &&
+            mixedShell->recovery->affectedInstances==2,"nested edge escaped shell isolation");
+
+    qputenv("EASYVIEWER_STEP_RECOVERY","off");
+    const auto strict=importStep(path,305);
+    qunsetenv("EASYVIEWER_STEP_RECOVERY");
+    require(!strict.document && strict.code==ImportError::UnsafeBoundary,"shell recovery bypassed off mode");
+    auto mixed=raw;
+    mixed.replace("CARTESIAN_POINT('',(0.,0.,0.))","CARTESIAN_POINT('',(0.,$,0.))");
+    require(mixed!=raw,"coordinate mutation");
+    reject(writeFile(dir,"shell-coordinate.step",mixed),ImportError::InvalidInput);
+    const auto vertex=source.indexOf(" = VERTEX_POINT");
+    reject(writeFile(dir,"shell-vertex.step",damage(vertex)),ImportError::UnsafeBoundary);
+}
+
 // Damage the plate instead. Both blocks share one definition, under a
 // rotated and translated subassembly. Exercise actual occurrences on reload.
 void testRecoveredInstances(const QDir& fixtures,const QTemporaryDir& dir) {
@@ -643,6 +749,7 @@ int main(int argc, char** argv) {
         testInstances(fixtures, tmp);
         testPlan();
         testWrongReference(fixtures,tmp);
+        testShellMembers(fixtures,tmp);
         testRecoveredInstances(fixtures,tmp);
         testMixedDefinition(tmp);
         std::cout << "STEP/XDE units, meshing, rejection, cancellation and instances passed\n";

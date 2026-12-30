@@ -29,7 +29,8 @@ void limit(bool ok) {
 }
 
 // Parasolid XT Format Reference, "Embedded schemas", "Field types" and
-// "Text". Only the listed 30000 layouts relative to SCH_13006 are accepted.
+// "Text". Only the listed 28101 and 30000 layouts relative to SCH_13006
+// are accepted. 30000 appends an intersection_data pointer to node 38.
 // Each code describes a transmitted scalar/tuple. Fixed arrays are repeated,
 // the optional last field is repeated according to the record's array count.
 struct Record {
@@ -37,7 +38,22 @@ struct Record {
     char array = 0;
 };
 
-Record record(int type) {
+enum class Schema { V28101, V30000 };
+
+Schema schemaFor(View name, View headerName) {
+    constexpr View base = "_13006";
+    const auto separator = name.find('_', 4);
+    layout(name.starts_with("SCH_") && separator != View::npos && separator > 4 && name.ends_with(base));
+    layout(name.substr(4, separator - 4).find_first_not_of("0123456789") == View::npos);
+    name.remove_suffix(base.size());
+    layout(headerName.empty() || name == headerName);
+    const auto version = name.substr(separator);
+    if (version == "_28101") return Schema::V28101;
+    layout(version == "_30000");
+    return Schema::V30000;
+}
+
+Record record(int type, Schema schema) {
     switch (type) {
     case 10: return {"dppppppppp" "ffpppupup"};                    // Assembly
     case 11: return {"dpuppppppp"};                                // Instance
@@ -53,7 +69,7 @@ Record record(int type) {
     case 30: return {"dpppppcvv"};                                // Line
     case 31: return {"dpppppcvvvf"};                              // Circle
     case 32: return {"dpppppcvvvff"};                             // Ellipse
-    case 38: return {"dpppppcpppppp"};                            // Intersection
+    case 38: return {schema == Schema::V28101 ? "dpppppcppppp" : "dpppppcpppppp"};
     case 40: return {"ffdffff", 'h'};                             // Intersection chart
     case 41: return {"cc", 'h'};                                  // Intersection limit
     case 45: return {"", 'f'};                                    // B-spline poles
@@ -89,7 +105,9 @@ Record record(int type) {
     case 136: return {"ndndullluppp"};                            // NURBS curve
     case 137: return {"dpppppcpppf"};                             // Surface parameter curve
     case 141: return {"pppp"};                                    // Geometric owner
-    case 204: return {"u", 'f'};                                  // Intersection data
+    case 204:                                                     // Intersection data
+        layout(schema == Schema::V30000);
+        return {"u", 'f'};
     default: throw std::runtime_error("X_T 包含尚不支持的节点类型。请将模型另存为 STEP。");
     }
 }
@@ -166,6 +184,11 @@ bool targetAllowed(int type, int pos, int target) {
         if (pos == 3 || pos == 4) return target == 19;
         if (pos == 5) return target == 13;
         break;
+    case 38:
+        if (pos == 9) return target == 40;
+        if (pos == 10 || pos == 11) return target == 41;
+        if (pos == 12) return target == 204;
+        break;
     }
     return true;
 }
@@ -177,18 +200,13 @@ public:
     Nodes read(std::span<char> bytes) {
         checkpoint();
         limit(bytes.size() <= MaxBytes);
-        const auto schema = header(bytes);
+        const auto headerSchema = header(bytes);
         layout(take() == 'T');
         constexpr View prefix = ": TRANSMIT FILE created by modeller version ";
         const View modeller = shortString();
         layout(modeller.starts_with(prefix) && modeller.size() > prefix.size()
                && modeller.find_first_not_of("0123456789", prefix.size()) == View::npos);
-        const View name = shortString();
-        constexpr View suffix = "_30000_13006";
-        layout(name.starts_with("SCH_") && name.ends_with(suffix) && name.size() > 4 + suffix.size());
-        const auto version = name.substr(4, name.size() - suffix.size() - 4);
-        layout(version.find_first_not_of("0123456789") == View::npos);
-        layout(schema.isEmpty() || name.substr(0, name.size() - 6) == View(schema.constData(), schema.size()));
+        const auto schema = schemaFor(shortString(), {headerSchema.constData(), size_t(headerSchema.size())});
         const int maxType = integer();
         layout(maxType > 1 && maxType < 32768 && integer() == 0);
 
@@ -205,9 +223,9 @@ public:
             }
             limit(nodes.size() < maxNodes);
             layout(type > 1 && type <= maxType && type < int(declared.size()));
-            const Record spec = record(type);
+            const Record spec = record(type, schema);
             if (!declared[type]) {
-                declaration(type);
+                declaration(type, schema);
                 declared[type] = true;
             }
             const int count = spec.array ? integer() : 0;
@@ -235,7 +253,7 @@ public:
             }
             nodes.insert(id, std::move(node));
         }
-        validate(nodes);
+        validate(nodes, schema);
         return nodes;
     }
 
@@ -329,7 +347,7 @@ private:
     // The geometry layer accesses fields by offset. Even an insertion whose
     // primitive type matches its neighbour can change their meaning, so check
     // both the edit sequence and the new field definitions exactly.
-    void declaration(int type) {
+    void declaration(int type, Schema schema) {
         const int count = integer();
         auto ops = [&](View codes) {
             for (char code : codes) layout(token() == code);
@@ -373,6 +391,10 @@ private:
             ops("Z");
             break;
         case 38:
+            if (schema == Schema::V28101) {
+                layout(count == 255);
+                break;
+            }
             layout(count == 12);
             ops("CCCCCCCCCCC");
             pointer('A', "intersection_data", 204);
@@ -460,14 +482,14 @@ private:
         }
     }
 
-    void validate(Nodes& nodes) const {
+    void validate(Nodes& nodes, Schema schema) const {
         int remaining = 0;
         for (Node& node : nodes) {
             if (--remaining <= 0) {
                 checkpoint();
                 remaining = 1024;
             }
-            const auto spec = record(node.type);
+            const auto spec = record(node.type, schema);
             auto reference = [&](int i) {
                 const int id = node.ref(i);
                 if (!id) return;

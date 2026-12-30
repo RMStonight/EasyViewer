@@ -2,7 +2,7 @@
 
 **离线三维 CAD 查看器，面向机械装配检查和安装尺寸复核。** 打开模型，沿装配树找到零件，在原始几何上量孔距、查间隙，再把带标注的视图保存为图片。整个过程在本机完成，无需安装原设计软件或上传模型。
 
-[下载最新发布版 · Windows 和 macOS](https://github.com/RMStonight/EasyViewer/releases/latest) · [1.1.0 发布说明](release/v1.1.0.md) · [使用指南](release/README_使用说明.md) · [macOS 构建与启动](RUN.md) · [Windows 构建与启动](docs/11-windows.md) · [测量定义](docs/05-geometry.md)
+[GitHub 下载](https://github.com/RMStonight/EasyViewer/releases/latest) · [Gitee 下载](https://gitee.com/rms-tonight/EasyViewer/releases/tag/v1.1.1) · [1.1.1 版本说明](release/v1.1.1.md) · [使用指南](release/README_使用说明.md) · [macOS 构建与启动](RUN.md) · [Windows 构建与启动](docs/11-windows.md) · [测量定义](docs/05-geometry.md)
 
 ![EasyViewer 装配窗口，左侧为装配树，右侧为带压盖、滚珠、保持架与键槽的轴承座总成](docs/images/assembly.png)
 
@@ -14,7 +14,7 @@
 
 「文件 → 管理模型缓存…」统一管理 STEP 和 X_T。可查看、复制或打开当前目录，更改存储位置和容量上限，删除所选项或清空当前目录。X_T 按米、毫米和英寸分别缓存。「帮助 → 模型加载统计…」显示首帧用时和加载来源。缓存默认开启且未加密，打开敏感模型前可关闭。
 
-1.1.0 允许缓存最大 1 GiB 的 STEP 和 500 MiB 的 X_T 源文件。macOS 遇到一般内存警告时会按剩余内存降低并行度，必要时跳过预览。详细限制和缓存重建说明见 [RUN](RUN.md#管理模型缓存)。
+1.1.1 允许缓存最大 1 GiB 的 STEP 和 500 MiB 的 X_T 源文件。macOS 遇到一般内存警告时会按剩余内存降低并行度，必要时跳过预览。详细限制和缓存重建说明见 [RUN](RUN.md#管理模型缓存)。
 
 ### 先找到要看的零件
 
@@ -45,11 +45,13 @@
 
 ## 支持的格式
 
+[1.1.1](release/v1.1.1.md)增加了两项导入兼容性修复。STEP 闭壳的面列表误指向边环时，可以隔离受损部分，保留可核验的面用于预览。X_T 增加了部分 `SCH_*_28101_13006` 文本布局。从 1.1.0 升级时，请完整解压新版本并保留原始模型。
+
 | 本地文件 | 查看与测量范围 |
 | --- | --- |
 | STEP / STP | 自包含、单位明确的 B-Rep 模型。读取装配层级、实例变换、名称和基础色，在原始几何上测量 |
 | IGES / IGS | 读取单位明确、比例为 1∶1 的曲面和曲线，保留独立面与边 |
-| X_T（实验性） | 限部分 `SCH_*_30000_13006` 文本布局，最大 500 MiB。默认按米读取，可改单位。区分可测几何、近似预览和缺失部分 |
+| X_T（实验性） | 限部分 `SCH_*_28101_13006` 和 `SCH_*_30000_13006` 文本布局，最大 500 MiB。默认按米读取，可改单位。区分可测几何、近似预览和缺失部分 |
 | STL | 支持二进制与 ASCII，打开时确认长度单位，提供网格近似包围盒 |
 | GLB | 自包含的静态 glTF 2.0 三角网格、线段和点，支持基础色，提供网格近似包围盒 |
 
@@ -76,7 +78,7 @@ open -a "$PWD/build/release/EasyViewer.app" "$PWD/build/release/BearingAssembly.
 
 `bearing_demo` 是可选目标，仅在本机生成截图中的 STEP 装配。也可直接打开[双孔安装板](fixtures/F01_mount.step)练习测量，两个 Ø6.50 mm 孔的中心距为 80.00 mm。
 
-1.1.0 两端均使用原版 OCCT 7.9.3。EasyViewer 在应用层按可用资源调度 STEP 拓扑检查、网格剖分和 X_T 分批重建。STEP 读取和几何转换仍为串行。可在「帮助 → 模型加载统计…」查看加载来源、分阶段用时和并发情况。
+1.1.1 两端均使用原版 OCCT 7.9.3。EasyViewer 在应用层按可用资源调度 STEP 拓扑检查、网格剖分和 X_T 分批重建。STEP 读取和几何转换仍为串行。可在「帮助 → 模型加载统计…」查看加载来源、分阶段用时和并发情况。
 
 ### 大型 STEP 预览
 

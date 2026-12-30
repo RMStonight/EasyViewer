@@ -427,6 +427,19 @@ void synthetic() {
         checkNear(perimeter,.12*factor);
     }
     inspect(path);
+    write(xtSample28101());
+    const auto sampled = importXt(path,7,1000.).document;
+    check(sampled && !sampled->complete && sampled->partialMeasurement && sampled->displayFaceCount==1
+          && sampled->stepTimings.xt.approximate==1 && sampled->stepTimings.xt.supports==1
+          && !measureBounds(*sampled,{}).ok(),
+          "28101 chart promoted to exact geometry");
+    double measuredSides = 0;
+    for (TopExp_Explorer it(sampled->nodes.at(1).shape,TopAbs_EDGE); it.More(); it.Next()) {
+        const auto length=measure(*sampled,MeasureMode::EdgeLength,{7,1,it.Current()});
+        if (length.ok()) measuredSides+=length.value;
+    }
+    checkNear(measuredSides,90.); // only the two unmodified straight sides
+    inspect(path);
     write(xtSample().replace("1 0 0 0 1 0 0 0 1 .1 .2 .3 1 1 ?", "0 -1 0 1 0 0 0 0 1 .1 .2 .3 1 3 ?"));
     const auto rotated=importXt(path,8,1000.).document;
     check(bool(rotated),"rotation");

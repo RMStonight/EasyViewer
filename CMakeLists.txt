@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(EasyViewer VERSION 1.1.0 LANGUAGES CXX)
+project(EasyViewer VERSION 1.1.1 LANGUAGES CXX)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     enable_language(OBJCXX)
     set(native_memory src/platform/macos/Memory.cpp)

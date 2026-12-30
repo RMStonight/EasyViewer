@@ -75,6 +75,36 @@ void arrays() {
           && n[29].ref(10) == 'B' && n[29].ref(11) == 0, "escaped text");
     check(n[30].values.size() == 13 && n[30].number(12) == 6, "point array");
     check(n[31].values.size() == 5 && n[31].number(4) == .4, "extension layout");
+    rejected([&] { decode(QByteArray(records).replace("SCH_3000000_30000", "SCH_2900000_28101")); });
+}
+
+void intersectionLayouts() {
+    const auto older = xtSample28101();
+    const auto nodes = decode(older);
+    check(nodes[25].type == 38 && nodes[25].values.size() == 12 && nodes[25].ref(9) == 28
+          && nodes[28].type == 40 && nodes[26].type == 30, "28101 intersection alignment");
+
+    auto newer = older;
+    newer.replace("SCH_2900000_28101", "SCH_3000000_30000").replace("6204 0", "6205 0");
+    newer.replace("290000023", "300000023");
+    rejected([&] { decode(newer); }); // declared 30000 with a 28101 record
+    newer.replace("38 255", "38 12 CCCCCCCCCCCA17 intersection_data204 0 Z");
+    newer.replace("+9 9 28 0 0", "+9 9 28 0 0 29");
+    newer.replace("\n 1 0\n", R"XT(
+ 204 2 17 INTERSECTION_DATA17 Intersection data7 uv_type0 0 1 u6 values0 1 1 fT
+4 29 2 .1 .2 .3 .4
+ 1 0
+)XT");
+    const auto extended = decode(newer);
+    check(extended[25].values.size() == 13 && extended[25].ref(12) == 29 && extended[29].type == 204,
+          "30000 intersection data link");
+    rejected([&] { decode(QByteArray(newer).replace("SCH_3000000_30000", "SCH_2900000_28101")); });
+    rejected([&] { decode(QByteArray(newer).replace("0 0 29\n 40", "0 0 28\n 40")); });
+    rejected([&] { decode(QByteArray(older).replace("_28101;", "_30000;")); });
+    rejected([&] { decode(QByteArray(older).replace("_28101", "_28102")); });
+    rejected([&] { decode(QByteArray(older).replace("_1300\n6204", "_1300\n5204")); });
+    rejected([&] { decode(QByteArray(older).replace("28 0 0\n 40", "28 0 90\n 40")); });
+    rejected([&] { decode(QByteArray(older).replace("28 0 0\n 40", "28 0 0 0\n 40")); });
 }
 
 void malformed() {
@@ -109,6 +139,7 @@ void malformed() {
 int main() try {
     triangle();
     arrays();
+    intersectionLayouts();
     malformed();
     std::cout << "X_T reader checks passed\n";
 } catch (const std::exception& e) {

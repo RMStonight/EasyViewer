@@ -49,3 +49,15 @@ T51 : TRANSMIT FILE created by modeller version 300000023 SCH_3000000_30000_1300
  1 0
 )XT";
 }
+
+// A sampled intersection bounds the first side of the same triangle. The
+// 28101 intersection ends with its two limits, directly before the chart.
+inline QByteArray xtSample28101() {
+    auto raw = xtSample();
+    raw.replace("300000023", "290000023").replace("SCH_3000000_30000", "SCH_2900000_28101");
+    raw.replace("6205 0", "6204 0");
+    raw.replace("30 255 25 25 0 10 26 0 0 +0 0 0 1 0 0", R"XT(38 255 25 25 0 10 26 0 0 +9 9 28 0 0
+ 40 255 3 28 0 0 3 .001 0 0 0 0 0 0 .015 -.005 0 .03 0 0)XT");
+    raw.replace("30 26 26 0", "30 255 26 26 0");
+    return raw;
+}

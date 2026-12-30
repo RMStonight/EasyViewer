@@ -1,8 +1,8 @@
 # 开发状态与续做记录
 
-**版本**　2026-12-25。EasyViewer [v1.1.0](https://github.com/RMStonight/EasyViewer/releases/tag/v1.1.0) 双平台发布版本。
+**版本**　2026-12-30。EasyViewer [v1.1.1](../release/v1.1.1.md) 修复 STEP 闭壳错引和 X_T 28101 兼容性，保留 D28 的原版 OCCT 7.9.3。两端发布包均已核验。见 [Mac 验收](../release/验收摘要.md)、[Windows 验收](../release/Windows测试摘要.md)和[发布步骤](../docs/08-release.md)。
 
-**当前交接**　v1.1.0 保持 D28 的原版 OCCT 7.9.3。两端已对齐 G1–G7、H1–H3 及 Windows W01–W04 的应用层改动。见[发布说明](../release/v1.1.0.md)、[macOS 验收](../release/验收摘要.md)、[Windows 验收](../release/Windows测试摘要.md)和[复建步骤](../docs/08-release.md)。校验入口为 `(cd build/publish-v1.1.0 && shasum -a 256 -c SHA256SUMS)`。
+**当前交接**　T25 使用同一提交和标签向 GitHub、Gitee 发布两份 ZIP 与合并校验清单。核验入口为 `(cd build/publish-v1.1.1 && shasum -a 256 -c SHA256SUMS)`。后续为 W04 干净机、T24 第二台 Mac 和 T23-I3 源 CAD 重导件对照。
 
 **初始交接基线**　2026-12-22 交接时已有文档、合成样件、预检和验收比较器，尚未创建应用。
 
@@ -15,7 +15,7 @@
 | M4 测量 | T12–T15 | 已实现 | M4 34/34，F01–04 原生拾取、直线段中点、圆心、曲线极点、顶部七种工具、曲面辅助几何及来源高亮回归通过 |
 | M5 评审 | T16–T18 | 已实现，本机内测 | 固定标注、剖切、PNG 原生回归通过，见 RUN.md |
 | M6 交换 | T19–T21 | 已实现，限定格式 | 50/50，五类输入可转存 GLB，X_T 仅限指定文本布局，F02 独立核对 3 个叶及颜色正确 |
-| M7 验收 | T22–T25 | 1.1.0 两端源码和成品已核对 | Mac Release 44/44、Debug 非图形 41/41，Windows 构建端 44/44，M7 两端各 50/50。第二台 Mac、Windows 干净机及完整人工验收未测 |
+| M7 验收 | T22–T25 | 1.1.1 两端源码和成品已核对 | Mac Release 44/44，Windows 构建端 44/44，M7 两端各 50/50。第二台 Mac、Windows 干净机及完整人工验收未测 |
 
 ## 决策记录
 
@@ -52,6 +52,9 @@
 | D29 | 大型 STEP 先浏览，再按核验结果开放测量。G1–G7 为本次应用层任务，沿用 D28。预览属于当前请求，不能成为正式拾取源 | 2026-12-25 用户要求，开发构建 | 复测跨平台显示、内存和正式首帧耗时 |
 | D30 | macOS 按可用余量和实际处理阶段评估一般内存警告。STEP 缓存源文件上限 1 GiB，X_T 读取和缓存源文件上限 500 MiB，独立保留几何、权限和缓存容量检查 | 2026-12-25 用户要求，T23-H1–H3 | 在更多机型和实际压力下核对峰值、可用余量与提前退出情况 |
 | D31 | 以 Windows 1.1.0 定稿合并应用层改动，重新构建 Mac，与 Windows 免安装包共同发布。仅清理本机旧版构建及相关测试产物 | 2026-12-25 用户要求 | 保留旧标签和发布、上游 OCCT、原始样件和测量基线 |
+| D32 | 应用层隔离 STEP 闭壳面列表错引，增加 X_T 28101 特定布局。保留原件和 D28，禁止用恢复片体精测 | 2026-12-30 用户要求诊断并修复两份文件打不开的问题，T23-I1–I2 | 对照源 CAD 重导件和跨平台实测，未知字段仍拒绝 |
+| D33 | 准备 Mac 发布附件和 Windows 修复交接包。候选版本按补丁递增为 1.1.1，保留已发布的 v1.1.0 | 2026-12-30 用户要求准备两份本地交付物，版本号由本轮选定 | Windows 端完成 W01–W04 后核对两端成品，发布另行确认 |
+| D34 | 核对 Windows 回交包后，以 v1.1.1 同步发布 GitHub 和 Gitee，清理本机历史构建及测试产物 | 2026-12-30 用户授权，T25 | 保留线上历史版本、当前成品、原始输入、测试源码及基线 |
 
 ## 每轮追加一条
 
@@ -583,4 +586,53 @@
 ```text
 d9104cf4e54c025e78e01aadeeb872469c49f3a7a1e3b037cdc2142caa2d29c0  EasyViewer-1.1.0-macOS-arm64.zip
 4fb071fc488fc2ac3ab8e6e3c63335b46cd2145642d65a259c7174bee8d2fde6  EasyViewer-1.1.0-Windows-x64.zip
+```
+
+## 2026-12-25 · T25 · Gitee 同步发布 v1.1.0
+
+- [Gitee 发行版](https://gitee.com/rms-tonight/EasyViewer/releases/tag/v1.1.0)已标为最新版。Gitee 的 `main` 和既有标签 `v1.1.0` 均指向 GitHub 发布提交 `1373722`。沿用上列两个 ZIP 和 `SHA256SUMS`，本地校验通过。
+- 首次发布后，Gitee 公开页以 `release_1511987` 代替标题并隐藏正文。经授权精简原发行版正文，保留更新要点、适用平台、校验与签名说明。未登录复核列表和详情页，两页均显示 `EasyViewer 1.1.0` 和完整的精简说明，原提示已消失。
+- 修改前后三个附件的编号、文件名和下载链接均一致。未重新上传，按要求未测试下载。GitHub 发行版及源码未改动。
+
+## 2026-12-30 · T23-I1–I2 · 本地导入修复
+
+- **I1 · STEP**　旧版在记录校验阶段拒绝读入。原件的 9 个闭壳共有 153 处面引用误指边环，另有 72 处有向边嵌套引用和 2 条边缺失曲线。仅在 OCCT 报错、空面位置和原文类型逐项吻合时隔离。按共边、方向、连通性和唯一归属找回 153 个无引用面作为候选。共送入转换 841 面，保留 819 面作预览。原始文件未写回。
+- **I2 · X_T**　旧版只读 30000。28101 的交线节点使用 12 个字段，30000 使用 13 个。按声明选择读取和校验规则。原件按米读入，269 面中 266 面通过精测校验、3 面近似、0 面缺失。串行对照的 3457 个子形状权限和 1042 条边长一致，部分模型 GLB 回读通过。
+- **原件实测**　两份原件在原生视口分别首开和跨进程缓存重开，几何统计和权限一致。STEP 显示 624 个叶实例，其中完整权限 519、局部精测 94、仅预览 11。首帧约 66.16 s，命中缓存约 2.61 s。X_T 约 0.22 s 和 0.04 s。实际点选、工具栏边长与端点间距、受限边拒测均通过。计时取本机单次结果，窗口曾被遮挡。两者均停用整模精确包围盒和剖切。
+- **回归**　Apple M2，macOS 26.3，Qt 6.12.0，原版 OCCT 7.9.3。Release 非图形 CTest 41/41。窗口首轮最小化恢复等待超时，单独复测及原条件整组重跑通过 3/3。M2、M3、M4、M6、M7 分别通过 7/7、19/19、34/34、50/50、50/50。五份合成 STEP 与发布基线的几何、量值和权限等价，F02 独立 GLB 检查通过。记录在 `build/import-fix/` 下的 `verify-tests.log`、`gui.log`、`gui-recheck.log`、`M*.json` 和 `verified-*.jsonl`。
+- **本机包**　保留原版本号，另放 `build/import-fix/local-mac/EasyViewer.app`。用合成件核对独立应用中的两种导入提示、源单位入口和剖切禁用。另存 `build/import-fix/EasyViewer-macOS-arm64-import-fix.zip`，解压复核 171 项校验和、54 个 arm64 二进制文件的依赖与本机临时签名，未公证。已发布包不变。
+- **未测**　源 CAD 完整实体和尺寸对照、Windows 本轮改动、第二台 Mac 及完整人工验收。下一项 T23-I3，另保留 T24 和 W04。
+
+本机复跑时使用独立构建目录。将两个文件变量仅在本机设为获准原件路径，跨进程缓存复测按 [RUN.md](../RUN.md) 指定独立临时目录。打包脚本需使用尚不存在的输出目录。
+
+```sh
+cmake --preset release -B build/import-fix -DRCV_GUI_TESTS=ON
+cmake --build build/import-fix --parallel 3
+ctest --test-dir build/import-fix -LE gui --output-on-failure
+ctest --test-dir build/import-fix -L gui --output-on-failure
+./build/import-fix/rcv_bench --model "$STEP_FILE" --verify-local --open-only
+./build/import-fix/rcv_bench --model "$RCV_XT_FILE" --verify-local --open-only
+./build/import-fix/rcv_xt_import_tests --verify-serial "$RCV_XT_FILE"
+bash tools/package_macos.sh build/import-fix/local-mac-recheck --build-dir build/import-fix
+open -n build/import-fix/local-mac-recheck/EasyViewer.app
+```
+
+## 2026-12-30 · T24 / W01 准备 · 1.1.1 导入修复候选包
+
+- 上一份本机验证 ZIP 的内部版本仍是 1.1.0，未带发布说明材料。本轮将 CMake 版本调到 1.1.1，沿用 D28，保留 v1.1.0 标签、两个原始分发 ZIP 和校验清单。两份旧 ZIP 复核通过。未提交、外发或上传。
+- Mac 在独立目录 `build/release-1.1.1` 构建。导入专项 3/3，非图形 CTest 41/41，图形 3/3，QtTest 分别通过 36、5、6 项，无跳过。五组数值报告 7/7、19/19、34/34、50/50、50/50，F02 独立 GLB 回读通过。五份 STEP 等价报告与 1.1.0 基线逐字节一致。仅有原 AppKit 弃用警告。证据在该目录的 `build.log`、`ctest.log`、`gui.log` 和 `M*.json`。
+- 两份问题原件以 1.1.1 的 `rcv_bench` 重新验证。首次和跨进程缓存重开的显示、恢复及权限记录与 I1–I2 一致，实际选择、工具栏量值与端点间距核对通过。原生窗口实测和文件校验分开记录，私有输入、缓存和日志不随包交付。
+- 按[发布步骤](../docs/08-release.md)运行 `bash tools/archive_macos.sh --release build/release-1.1.1`，生成 `build/publish-v1.1.1/EasyViewer-1.1.1-macOS-arm64.zip` 及同名 `.sha256`。46,471,645 字节，SHA-256 为 `c3ca8845b85ff8f2b68dd17e6de6242896519b4f20c9df60233843ad15e32bcc`。解压校验 174/174，54 个 arm64 二进制文件、26 个原版 OCCT 库、17 组许可、最低 macOS 26.0 和 ad hoc 签名均已核对。使用仅含系统目录的 PATH 启动独立应用，检查两份合成件的窗口提示和剖切禁用，正常退出。启动入口为 `open -n build/EasyViewer-1.1.1-macOS-arm64/EasyViewer.app`。
+- [Windows 交接](../docs/23-windows-111.md)放在 `build/handoff-1.1.1/`。交接 ZIP 内有 259 个源码树文件、完整补丁、精简补丁、逐文件变更、校验清单和两份独立合成演示件。在干净的 v1.1.0 副本试应用完整补丁后逐文件对照一致。精简补丁分别在原标签和上次 Windows 回交的源码副本试应用，10 个目标文件一致，保留原有差异。三份副本均通过输入预检。解压后在顶层运行 `python -B handoff.py` 复核，改动测试副本后清单检查按预期失败。
+- **下一项 T23-I3 / W01**　使用原有 SDK 在 Windows 11 x64 的开发者 PowerShell 运行 `python -B handoff.py --sdk "D:\SDK\EasyViewer" --package`，按实际目录替换示例路径。Windows 1.1.1 实机编译、图形验证、免安装包、干净机、第二台 Mac、正式签名和公证、完整人工及源 CAD 重导件对照均未测。本次没有生成 Windows EXE。
+
+## 2026-12-30 · T23-I3 / T25 · v1.1.1 双平台核验
+
+- Windows 端 W01–W04 本机回归通过。非图形 41/41，图形 3/3，五份数值报告通过，三个 NTFS 符号链接子项因权限不足未测。两个合成件的显示、缓存重开和权限核验通过。独立 Windows 干净机、第二台 Mac、完整人工及源 CAD 重导件对照未测。
+- 核验 Windows 回交源码包 263 项清单。在交接的 259 个工程文件中，仅 11 份说明资料有更新，验收 CSV 换行不同。构建、测试源码和样件与本机一致。保留既有基线，整理两端说明和测试记录。Windows 成品校验 169/169，47 个 x64 模块，26 个 OCCT 库，主程序版本 1.1.1，未签名。Mac 复验 174/174、54 个 arm64 模块与临时签名，未公证。复跑 Mac 非图形 41/41 及五份数值报告通过。
+- 仅分发 `build/publish-v1.1.1/` 内两份 ZIP 和 `SHA256SUMS`。将本机历史包、编译目录、临时验证件及旧版测试工具移到废纸篓，未清空，历史记录中的对应路径不再有效。保留本轮交接和回交原件，独立启动入口为 `open -n build/EasyViewer-1.1.1-macOS-arm64/EasyViewer.app`。远端历史发布不动。
+
+```text
+c3ca8845b85ff8f2b68dd17e6de6242896519b4f20c9df60233843ad15e32bcc  EasyViewer-1.1.1-macOS-arm64.zip
+48f0f7f2aec20e47c34c4343ba16925b6c4ca08a55fe09e4208d63799aeba4e3  EasyViewer-1.1.1-Windows-x64.zip
 ```
