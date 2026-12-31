@@ -142,6 +142,8 @@ def main():
     args = parser.parse_args()
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (BUILD / "CMakeCache.txt").read_text(encoding="utf-8"), re.M))
     version = cache["CMAKE_PROJECT_VERSION"]
+    if cache.get("RCV_ENABLE_SLDPRT", "").upper() not in {"ON", "1", "YES", "TRUE", "Y"}:
+        raise ValueError("The release package requires SLDPRT. Re-run verify_windows.py --gui --stage with zlib.")
     stage = STAGE / (STAGE / "latest.txt").read_text().strip()
     verify_files(stage)
     if not stage.name.startswith(f"EasyViewer-{version}-") or (

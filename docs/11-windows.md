@@ -1,10 +1,14 @@
 # Windows 11 x64 构建与验收
 
+**1.2.0 Windows 构建**　`win11` 预设已启用实验性 SLDPRT，新增 x64 zlib 开发依赖。使用 `--zlib` 指定包含 `include`、`lib` 的前缀，将其中 `bin` 自动纳入运行路径。独立回退验证可改用 `--without-sldprt`。Windows 1.2.0 已通过[本机回归](../release/Windows测试摘要.md)。使用根目录工程可按[现有 SDK 复建](21-windows-101.md)。
+
+如需从最初交接包复跑，请按 [v1.2.0 Windows 验收与打包](33-windows-120.md) 使用完整源码或从 v1.1.1 升级的补丁。Windows 端完成原生检查后再生成免安装 ZIP。下文 W01–W04 仍适用。
+
 **1.1.1 导入修复**　已完成 Windows 本机回归，详见[测试摘要](../release/Windows测试摘要.md)。[交接要求](23-windows-111.md)保留供复测。
 
 从 v1.0.1 升级的工作范围见[历史交接](22-windows-handoff.md)。
 
-**EasyViewer 1.1.1** 使用原版 OCCT 7.9.3 和独立的 Windows 构建目录。按 [D28](../AGENTS.md) 保留应用层的[动态多核与资源保护](17-windows-adaptive-import.md)。按 [1.1.1 构建与打包](21-windows-101.md) 配置 oneTBB、生成成品并执行下列验收。不要混用旧目录里的 DLL 或 CMake 缓存。
+**EasyViewer 1.2.0** 使用原版 OCCT 7.9.3 和独立的 Windows 构建目录。按 [D28](../AGENTS.md) 保留应用层的[动态多核与资源保护](17-windows-adaptive-import.md)。按 [原版 OCCT 构建与打包](21-windows-101.md) 配置 oneTBB、生成成品并执行下列验收。不要混用旧目录里的 DLL 或 CMake 缓存。
 
 `stage_win11` 目标只生成开发测试目录，不收集编译器运行库。使用 [打包脚本](../tools/package_windows.py) 补齐运行库及许可材料，并在完整解压后核对。两端交付见[发布流程](08-release.md)。
 
@@ -27,7 +31,7 @@ cmake --version
 cmake --list-presets
 py -3 --version
 py -3 tools/check.py
-py -3 tools/verify_windows.py --qt 'C:\Qt\6.12.0\msvc2022_64\lib\cmake\Qt6' --occt 'C:\SDK\occt\cmake' --tbb 'C:\SDK\onetbb\lib\cmake\tbb' --dll-dir 'C:\SDK\onetbb\bin'
+py -3 tools/verify_windows.py --qt 'C:\Qt\6.12.0\msvc2022_64\lib\cmake\Qt6' --occt 'C:\SDK\occt\cmake' --tbb 'C:\SDK\onetbb\lib\cmake\tbb' --dll-dir 'C:\SDK\onetbb\bin' --zlib 'C:\SDK\zlib'
 ```
 
 - `--qt` 和 `--occt` 分别指向含 `Qt6Config.cmake` 和 `OpenCASCADEConfig.cmake` 的目录。用 Python 可执行文件替代 `py -3` 也可以。
@@ -66,7 +70,7 @@ cmake --build --preset win11 --target run_win11
 py -3 tools/verify_windows.py --gui
 ```
 
-- 1.1.1 另注册并运行 `viewport`、`occlusion` 和 `preview_view`，保存视口证据并用独立脚本复读 `F02-ui.glb`。检查 gui.log 中的实际通过、失败和跳过数。Windows 另有专用窗口检查，按实际注册项验收。中断应保留首轮日志，定位原因后复跑。GUI 未执行时不能计作通过。
+- 1.2.0 另注册并运行 `sldprt_gui`、 `viewport`、`occlusion` 和 `preview_view`，保存视口证据并用独立脚本复读 `F02-ui.glb`。检查 gui.log 中的实际通过、失败和跳过数。Windows 另有专用窗口检查，按实际注册项验收。中断应保留首轮日志，定位原因后复跑。GUI 未执行时不能计作通过。
 - 核对 Ctrl+O、多选、拖放、命令行中文文件名、Ctrl 加选、Alt 拖动、中键旋转、右键平移、水平滚轮与触控板。文件队列逐一读取，加载失败或取消后原窗口仍能操作。资源管理器多次启动是否合并到同一进程另行决策，当前未做进程间转发。
 - STEP 使用宽字符流。IGES 使用只读锁和 [OCCT 文件接口](https://raw.githubusercontent.com/Open-Cascade-SAS/OCCT/V7_9_3/src/OSD/OSD_OpenFile.cxx)。实测本地中文、空格、Ω、超过 260 字符路径、CRLF、被独占文件、坏文件及导出冲突。验证拒绝 UNC、设备路径与 NTFS 附加数据流。记录系统的[长路径条件](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)，不要擅改系统策略。
 - 用只读、占用和已存在的目标检查 PNG、GLB 保存失败时旧内容完整。在 ctest.log 中搜索 `SKIP NTFS`。符号链接创建权限不足时测试会打印错误码 1314 对应的跳过提示，该子项单列「未测」。不要为测试关闭系统安全保护。

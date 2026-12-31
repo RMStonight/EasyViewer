@@ -18,6 +18,7 @@ class AssemblyPanel final : public QWidget {
 public:
     explicit AssemblyPanel(QWidget* parent = nullptr);
     void setDocument(DocumentPtr document);
+    void adoptSldprtIndex(DocumentPtr document);
     void setPreview(StepPreviewPtr frame);
     void adoptPreviewState(const AssemblyPanel& source);
     void selectFromView(const QSet<int>& nodeIndices);

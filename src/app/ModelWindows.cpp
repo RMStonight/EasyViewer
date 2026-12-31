@@ -6,6 +6,9 @@
 #include "app/StepCacheDialog.h"
 #include "app/MeasurePanel.h"
 #include "cad/Import.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "cad/SldprtImport.h"
+#endif
 #include "cad/StepPreview.h"
 #include "cad/OtherImport.h"
 #include "cad/XtImport.h"
@@ -67,6 +70,9 @@ OpenQueue::Loader checked(OpenQueue::Loader load, MemoryReader memory,
         auto* session = shared ? shared.get() : load.target<SessionImporter>();
         const auto suffix = file.suffix().toLower();
         const bool guarded = ((suffix == "step" || suffix == "stp") && file.size() >= guardedStepBytes)
+#ifdef RCV_ENABLE_SLDPRT
+                             || suffix == "sldprt" // compressed size alone cannot predict mesh memory
+#endif
                              || monitorXt(file);
         if (session && guarded) {
             ImportPolicy control(memory, systemPressure, stop, report);
@@ -154,6 +160,9 @@ void ModelWindows::attach(MainWindow* window) {
 
 void ModelWindows::detach(MainWindow* window) {
     if (!windows_.removeOne(window)) return;
+#ifdef RCV_ENABLE_SLDPRT
+    if (window->sldStop_) *window->sldStop_ = true;
+#endif
     for (auto* other : std::as_const(windows_))
         other->windowMenu_->removeAction(window->showWindow_);
     pending_.removeIf([window](const auto& request) { return request.replace == window; });
@@ -438,6 +447,22 @@ void ModelWindows::install(MainWindow* target, DocumentPtr document, bool create
         if (target->viewport()->document()->generation == generation)
             target->firstFrameNs_ = timer.nsecsElapsed();
     }, Qt::SingleShotConnection);
+#ifdef RCV_ENABLE_SLDPRT
+    if (const auto old = std::exchange(target->sldStop_,{})) *old = true;
+    target->sldReadyNs_ = 0;
+    if (const auto base = target->viewport()->document(); base->sldprt &&
+            !base->hasSldprtIndex() && !base->sldprt->saved.isEmpty()) {
+        const auto stopped = target->sldStop_ = std::make_shared<std::atomic_bool>(false);
+        queue_.refine([memory=memory_,source,base,stopped] {
+            if (stopped->load()) return ImportResult{};
+            ImportPolicy policy(memory,systemPressure,[stopped]{ return stopped->load(); },[](QString){});
+            return indexSldprt(source,*base,policy);
+        },[weak=QPointer<MainWindow>(target),base,stopped,timer=requestTime_](ImportResult result) {
+            if (!weak || stopped->load() || weak->viewport()->document() != base) return;
+            weak->finishSldprt(std::move(result),timer);
+        });
+    }
+#endif
     emit target->opened();
 }
 

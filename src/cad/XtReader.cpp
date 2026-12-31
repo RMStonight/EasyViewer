@@ -1,4 +1,4 @@
-#include "cad/XtReader.h"
+#include "cad/XtSchema.h"
 
 #include <array>
 #include <charconv>
@@ -8,9 +8,7 @@
 #include <string_view>
 
 namespace rcv::xt {
-namespace {
-
-using View = std::string_view;
+namespace wire {
 constexpr int maxNodes = 2'000'000;
 constexpr int maxArray = 2'000'000;
 constexpr int maxScalars = 32'000'000;
@@ -33,13 +31,6 @@ void limit(bool ok) {
 // are accepted. 30000 appends an intersection_data pointer to node 38.
 // Each code describes a transmitted scalar/tuple. Fixed arrays are repeated,
 // the optional last field is repeated according to the record's array count.
-struct Record {
-    View fields;
-    char array = 0;
-};
-
-enum class Schema { V28101, V30000 };
-
 Schema schemaFor(View name, View headerName) {
     constexpr View base = "_13006";
     const auto separator = name.find('_', 4);
@@ -193,6 +184,10 @@ bool targetAllowed(int type, int pos, int target) {
     return true;
 }
 
+} // namespace wire
+namespace {
+using namespace wire;
+
 class Reader {
 public:
     explicit Reader(const std::function<bool()>& cancelled) : cancelled_(cancelled) {}
@@ -225,7 +220,9 @@ public:
             layout(type > 1 && type <= maxType && type < int(declared.size()));
             const Record spec = record(type, schema);
             if (!declared[type]) {
-                declaration(type, schema);
+                declaration(type, schema, integer(), [this] { return token(); },
+                            [this] { return shortString(); },
+                            [this](int cls, int length) { return integer() == cls && integer() == length; });
                 declared[type] = true;
             }
             const int count = spec.array ? integer() : 0;
@@ -253,7 +250,7 @@ public:
             }
             nodes.insert(id, std::move(node));
         }
-        validate(nodes, schema);
+        validate(nodes, schema, cancelled_);
         return nodes;
     }
 
@@ -344,96 +341,6 @@ private:
         return result;
     }
 
-    // The geometry layer accesses fields by offset. Even an insertion whose
-    // primitive type matches its neighbour can change their meaning, so check
-    // both the edit sequence and the new field definitions exactly.
-    void declaration(int type, Schema schema) {
-        const int count = integer();
-        auto ops = [&](View codes) {
-            for (char code : codes) layout(token() == code);
-        };
-        auto pointer = [&](char op, View name, int cls) {
-            layout(token() == op && shortString() == name && integer() == cls && integer() == 0);
-        };
-        auto scalar = [&](char op, View name, char code) {
-            layout(token() == op && shortString() == name && integer() == 0 && integer() == 0
-                   && shortString() == View(&code, 1));
-        };
-        switch (type) {
-        case 10:
-        case 12:
-            layout(count == (type == 10 ? 19 : 33));
-            ops(type == 10 ? "CCCCCCC" : "CCCCCC");
-            pointer('I', "mesh", 1006);
-            pointer('I', "polyline", 1008);
-            if (type == 10) {
-                ops("CCCCCCCCCCZ");
-                break;
-            }
-            ops("CCCCCCCD");
-            pointer('I', "owner", 1040);
-            ops("CCCCCC");
-            pointer('I', "boundary_mesh", 1006);
-            pointer('I', "boundary_polyline", 1008);
-            ops("CCC");
-            scalar('A', "index_map_offset", 'd');
-            pointer('A', "index_map", 82);
-            pointer('A', "node_id_index_map", 82);
-            pointer('A', "schema_embedding_map", 82);
-            pointer('A', "child", 12);
-            scalar('A', "lowest_node_id", 'd');
-            ops("Z");
-            break;
-        case 19:
-            layout(count == 8);
-            ops("CCCCCCC");
-            pointer('A', "owner", 12);
-            ops("Z");
-            break;
-        case 38:
-            if (schema == Schema::V28101) {
-                layout(count == 255);
-                break;
-            }
-            layout(count == 12);
-            ops("CCCCCCCCCCC");
-            pointer('A', "intersection_data", 204);
-            ops("Z");
-            break;
-        case 41:
-            layout(count == 3);
-            ops("C");
-            scalar('I', "term_use", 'c');
-            ops("CZ");
-            break;
-        case 70:
-            layout(count == 11);
-            ops("C");
-            scalar('I', "list_type", 'u');
-            scalar('I', "notransmit", 'l');
-            ops("CCCDCCD");
-            scalar('I', "finger_index", 'd');
-            pointer('I', "finger_block", 1012);
-            ops("CZ");
-            break;
-        case 74:
-            layout(count == 4);
-            ops("C");
-            scalar('I', "index_map_offset", 'd');
-            ops("CCZ");
-            break;
-        case 204:
-            layout(count == 2 && shortString() == "INTERSECTION_DATA");
-            shortString(); // description
-            layout(shortString() == "uv_type" && integer() == 0 && integer() == 0 && shortString() == "u");
-            layout(shortString() == "values" && integer() == 0 && integer() == 1 && shortString() == "f");
-            ops("T");
-            break;
-        default:
-            layout(count == 255);
-        }
-    }
-
     void text(QVector<double>& values, int count) {
         for (int i = 0; i < count; ++i) {
             if (i % 4096 == 0) checkpoint();
@@ -481,55 +388,56 @@ private:
             values.append(n);
         }
     }
-
-    void validate(Nodes& nodes, Schema schema) const {
-        int remaining = 0;
-        for (Node& node : nodes) {
-            if (--remaining <= 0) {
-                checkpoint();
-                remaining = 1024;
-            }
-            const auto spec = record(node.type, schema);
-            auto reference = [&](int i) {
-                const int id = node.ref(i);
-                if (!id) return;
-                const auto target = nodes.constFind(id);
-                if (target != nodes.cend()) {
-                    require(targetAllowed(node.type, i, target->type), "X_T 拓扑引用类型错误。");
-                    return;
-                }
-                // A transmit need not include the whole source partition.
-                // Optional neighbour links outside it are null (XT §Unresolved
-                // indices). Do not silently drop a geometric dependency.
-                const bool neighbour = (node.type == 12 && (i == 12 || i == 13))
-                                    || (node.type == 10 && (i == 13 || i == 14))
-                                    || (node.type == 80 && i == 0);
-                require(neighbour, "X_T 几何或拓扑引用缺失。");
-                node.values[i] = 0;
-            };
-            int pos = 0;
-            for (char code : spec.fields) {
-                if (code == 'p') reference(pos);
-                pos += width(code);
-            }
-            if (spec.array == 'p')
-                for (; pos < node.values.size(); ++pos) {
-                    if (pos % 4096 == 0) checkpoint();
-                    reference(pos);
-                }
-        }
-    }
 };
 } // namespace
 
+void wire::validate(Nodes& nodes, Schema schema, const std::function<bool()>& cancelled) {
+    const auto checkpoint = [&] { require(!cancelled || !cancelled(), "已取消读取 X_T。"); };
+    int remaining = 0;
+    for (Node& node : nodes) {
+        if (--remaining <= 0) {
+            checkpoint();
+            remaining = 1024;
+        }
+        const auto spec = record(node.type, schema);
+        auto reference = [&](int i) {
+            const int id = node.ref(i);
+            if (!id) return;
+            const auto target = nodes.constFind(id);
+            if (target != nodes.cend()) {
+                require(targetAllowed(node.type, i, target->type), "X_T 拓扑引用类型错误。");
+                return;
+            }
+            // A transmit need not include the whole source partition.
+            // Optional neighbour links outside it are null (XT §Unresolved
+            // indices). Do not silently drop a geometric dependency.
+            const bool neighbour = (node.type == 12 && (i == 12 || i == 13))
+                                || (node.type == 10 && (i == 13 || i == 14))
+                                || (node.type == 80 && i == 0);
+            require(neighbour, "X_T 几何或拓扑引用缺失。");
+            node.values[i] = 0;
+        };
+        int pos = 0;
+        for (char code : spec.fields) {
+            if (code == 'p') reference(pos);
+            pos += width(code);
+        }
+        if (spec.array == 'p')
+            for (; pos < node.values.size(); ++pos) {
+                if (pos % 4096 == 0) checkpoint();
+                reference(pos);
+            }
+    }
+}
+
 double Node::number(int i) const {
-    require(i >= 0 && i < values.size() && std::isfinite(values[i]), "X_T 所需字段不存在或无效。");
+    wire::require(i >= 0 && i < values.size() && std::isfinite(values[i]), "X_T 所需字段不存在或无效。");
     return values[i];
 }
 
 int Node::ref(int i) const {
     const double n = number(i);
-    require(n >= 0 && n <= std::numeric_limits<int>::max() && std::trunc(n) == n,
+    wire::require(n >= 0 && n <= std::numeric_limits<int>::max() && std::trunc(n) == n,
             "X_T 引用编号无效。");
     return int(n);
 }
@@ -539,7 +447,7 @@ Nodes decodeInPlace(std::span<char> data, const std::function<bool()>& cancelled
 }
 
 Nodes decode(QByteArray data, const std::function<bool()>& cancelled) {
-    limit(data.size() <= MaxBytes); // Check before detaching a shared array.
+    wire::limit(data.size() <= MaxBytes); // Check before detaching a shared array.
     return decodeInPlace({data.data(), size_t(data.size())}, cancelled);
 }
 } // namespace rcv::xt

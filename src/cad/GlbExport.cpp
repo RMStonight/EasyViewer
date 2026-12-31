@@ -127,7 +127,7 @@ QJsonArray matrix(const TopLoc_Location& placement) {
     return values;
 }
 
-// GLB/STL imports bake vertices into world millimetres. Keep their origin
+// Mesh imports bake vertices into world millimetres. Keep their origin
 // when it lies inside the mesh. X_T definitions may have thin features far
 // from the origin, so centre each part before rounding coordinates to float32.
 TopLoc_Location meshOrigin(const Occurrence& item, bool baked) {
@@ -405,8 +405,17 @@ struct Encoder {
         if (meshes.isEmpty())
             throw Failure{"没有可导出的面、独立曲线或顶点。"};
         QJsonObject asset{{"version", "2.0"}, {"generator", "EasyViewer"}};
-        if (!doc.complete)
-            asset.insert("extras", partialExtras);
+        if (!doc.complete) {
+            auto extras = partialExtras;
+            if (doc.sldprt) {
+                // Missing bodies have no node. Preserve an anonymous coverage
+                // summary without fabricating empty scene objects.
+                const auto& s = doc.sldprt->stats;
+                extras.insert("easyViewerSldprt", QJsonObject{{"emptyBodies", s.emptyBodies},
+                    {"mixedBodies", s.mixedBodies}, {"emptyFaces", s.emptyFaces}});
+            }
+            asset.insert("extras", extras);
+        }
         const QJsonObject json{
             {"asset", asset},
             {"scene", 0}, {"scenes", QJsonArray{QJsonObject{{"nodes", roots}}}},

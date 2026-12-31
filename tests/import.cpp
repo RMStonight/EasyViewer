@@ -600,11 +600,19 @@ void testGenerated(const QTemporaryDir& dir) {
 #ifndef RCV_ENABLE_XT
              "X_T",
 #endif
-             "x_b", "sldprt", "sldasm", "dwg"}) {
+#ifndef RCV_ENABLE_SLDPRT
+             "sldprt",
+#endif
+             "x_b", "sldasm", "slddrw", "dwg"}) {
         const auto refused = importModel(writeFile(dir, "excluded." + suffix, bytes), 14);
         require(!refused.document && refused.code == ImportError::UnsupportedFormat
                 && !refused.error.isEmpty(), "unexpected format enabled");
     }
+#ifdef RCV_ENABLE_SLDPRT
+    const auto disguised = importModel(writeFile(dir, "fake.SldPrt", bytes), 15);
+    require(!disguised.document && !disguised.error.isEmpty() && !disguised.cancelled,
+            "STEP disguised as a SolidWorks part opened");
+#endif
 }
 
 void testLocalPaths(const QTemporaryDir& dir, const QByteArray& bytes, const Document& original) {

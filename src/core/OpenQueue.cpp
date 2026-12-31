@@ -37,6 +37,19 @@ quint64 OpenQueue::open(const QString& path, Loader reader) {
     return id;
 }
 
+void OpenQueue::refine(std::function<ImportResult()> compute, std::function<void(ImportResult)> deliver) {
+    Q_ASSERT(thread() == QThread::currentThread());
+    if (closed_) return;
+    worker_.start([this, compute=std::move(compute),deliver=std::move(deliver)]() mutable {
+        ImportResult result;
+        try { result = compute(); }
+        catch (...) { result.code = ImportError::ConversionFailed; }
+        QMetaObject::invokeMethod(this,[this,deliver=std::move(deliver),result=std::move(result)]() mutable {
+            if (!closed_) deliver(std::move(result));
+        }, Qt::QueuedConnection);
+    }, -1);
+}
+
 void OpenQueue::cancel() {
     Q_ASSERT(thread() == QThread::currentThread());
     if (!busy_ || closed_)

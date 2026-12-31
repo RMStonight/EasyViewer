@@ -4,15 +4,23 @@
 #include <QSet>
 #include <gp_Pnt.hxx>
 
+#include <cmath>
 #include <limits>
 #include <optional>
 
 namespace rcv {
+namespace sldprt { struct Binding; }
 
 enum class MeasureMode {
     VertexDistance, EdgeLength, Diameter, CenterDistance, PointPlane,
-    PlaneDistance, PlaneAngle, Bounds, Minimum, PointLine
+    PlaneDistance, PlaneAngle, Bounds, Minimum, PointLine,
+    ArcLength, SurfaceInfo, AxisDistance
 };
+
+constexpr bool singleInput(MeasureMode mode) {
+    return mode == MeasureMode::EdgeLength || mode == MeasureMode::Diameter ||
+           mode == MeasureMode::ArcLength || mode == MeasureMode::SurfaceInfo;
+}
 
 // Keep the original shape and instance for every derived point. The curve
 // parameter identifies a particular extremum, never a free 3D coordinate.
@@ -30,9 +38,11 @@ constexpr bool pointProjection(MeasureMode mode) {
     return mode == MeasureMode::PointPlane || mode == MeasureMode::PointLine;
 }
 
-enum class FaceUse { Bounded, Plane, Cylinder };
+enum class FaceUse { Bounded, Plane, Cylinder, FiniteEdge, SurfaceInfo, Axis };
 constexpr FaceUse faceUse(MeasureMode mode) {
     if (mode == MeasureMode::Diameter) return FaceUse::Cylinder;
+    if (mode == MeasureMode::SurfaceInfo) return FaceUse::SurfaceInfo;
+    if (mode == MeasureMode::AxisDistance) return FaceUse::Axis;
     if (mode == MeasureMode::PointPlane || mode == MeasureMode::PlaneDistance ||
         mode == MeasureMode::PlaneAngle) return FaceUse::Plane;
     return FaceUse::Bounded;
@@ -48,6 +58,8 @@ struct Entity {
     double v = 0.;
     int guideId = 0; // per-window display ID, never a source of geometry
     bool aligned = false; // preview snapped to an exact directional extremum
+    int sldFace = -1, sldFeature = -1;
+    std::shared_ptr<const sldprt::Binding> sldBinding = {};
     bool valid() const { return node >= 0 && !shape.IsNull(); }
     bool isMidpoint() const { return snap == SnapKind::Midpoint; }
     bool isPoint() const {
@@ -67,7 +79,7 @@ std::optional<double> circleRadius(const TopoDS_Shape& edge);
 struct Measurement {
     static constexpr double absent = std::numeric_limits<double>::quiet_NaN();
     QString error;
-    double value = absent; // mm, degrees for PlaneAngle, unused for Bounds.
+    double value = absent; // mm or degrees (angular()), unused for Bounds
     double radius = absent;
     double diameterA = absent, diameterB = absent;
     std::array<double, 3> delta{}; // World-space b - a, before display rounding.
@@ -77,6 +89,11 @@ struct Measurement {
     QString category; // analytic, brep or mesh_approx
     MeasureMode mode = MeasureMode::VertexDistance;
     quint64 generation = 0;
+    double majorRadius = absent; // torus, in mm
+    double semiAngle = absent; // cone, absolute degrees
+    double sweep = absent; // finite arc, degrees
+    bool angular() const { return mode == MeasureMode::PlaneAngle ||
+                                  (mode == MeasureMode::SurfaceInfo && std::isfinite(semiAngle)); }
     bool ok() const { return error.isEmpty() && !category.isEmpty(); }
     // Reverse the same pair of witness points even if several solutions exist.
     bool swapInputs();

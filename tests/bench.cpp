@@ -11,6 +11,13 @@
 #endif
 #include "app/MainWindow.h"
 #include "app/MeasurePanel.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "app/AssemblyPanel.h"
+#include "app/PngExport.h"
+#include "core/LocalPath.h"
+#include <QBuffer>
+#include <QTreeView>
+#endif
 #include "cad/Demo.h"
 #include "cad/GlbExport.h"
 #include "cad/StepImport.h"
@@ -30,6 +37,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QProcess>
 #include <QSignalSpy>
@@ -48,6 +56,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -233,9 +242,43 @@ QJsonObject sceneStats(Viewport* v) {
     }
     require(leaves && leaves == displayed, "undisplayed occurrence");
     const auto map = v->pixelMap();
+#ifdef RCV_ENABLE_SLDPRT
+    if (doc->sourceFormat == "SLDPRT") {
+        // Keep geometry counts private, including in rotation diagnostics.
+        require(doc->sldprt && leaves == doc->sldprt->stats.bodies - doc->sldprt->stats.emptyBodies &&
+                triangles > 0 && triangles == doc->displayTriangleCount, "inconsistent mesh submission");
+        return {{"widthPx", map.pixelWidth}, {"heightPx", map.pixelHeight}, {"dpr", v->devicePixelRatioF()}};
+    }
+#endif
     return {{"displayed", displayed}, {"leaves", leaves}, {"definitions", definitions.size()},
             {"faces", faces}, {"triangles", triangles}, {"definitionTriangles", uniqueTriangles},
             {"widthPx", map.pixelWidth}, {"heightPx", map.pixelHeight}, {"dpr", v->devicePixelRatioF()}};
+}
+
+// Find a real surface rather than the (possibly empty) center of a box.
+// The native pick below still decides which occurrence is in front.
+struct Probe {
+    double area = 0.;
+    QPointF point;
+};
+
+void considerTriangles(Viewport* v, const Occurrence& node, const gp_XYZ& axis, Probe& best) {
+    for (TopExp_Explorer it(node.shape, TopAbs_FACE); it.More(); it.Next()) {
+        TopLoc_Location loc;
+        const auto& mesh = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), loc);
+        for (int i = 1; i <= mesh->NbTriangles(); ++i) {
+            int ia, ib, ic;
+            mesh->Triangle(i).Get(ia, ib, ic);
+            const auto a = mesh->Node(ia).Transformed(loc.Transformation()).XYZ();
+            const auto b = mesh->Node(ib).Transformed(loc.Transformation()).XYZ();
+            const auto c = mesh->Node(ic).Transformed(loc.Transformation()).XYZ();
+            const auto weight = std::abs((b-a).Crossed(c-a).Dot(axis));
+            if (weight > best.area) {
+                const auto point = v->project(gp_Pnt((a+b+c) / 3.));
+                if (!v->navigationLayout().contains(point)) best = {weight, point};
+            }
+        }
+    }
 }
 
 void checkLocalScene(Viewport* v) {
@@ -252,35 +295,14 @@ void checkLocalScene(Viewport* v) {
     }
     QJsonArray costs;
     for (auto count : triangles) costs.append(count);
-    // Pick a real surface instead of the center of a bounding box, which
-    // may be empty. Rank triangles by area in the orthographic image plane.
     const auto eye = v->camera().eye;
     const gp_XYZ axis(eye[0], eye[1], eye[2]);
-    double area = 0.;
-    gp_Pnt target;
+    Probe best;
     for (const auto& node : doc->nodes) {
-        if (node.shape.IsNull()) continue;
-        for (TopExp_Explorer it(node.shape, TopAbs_FACE); it.More(); it.Next()) {
-            TopLoc_Location loc;
-            const auto& mesh = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), loc);
-            for (int i = 1; i <= mesh->NbTriangles(); ++i) {
-                int ia, ib, ic;
-                mesh->Triangle(i).Get(ia, ib, ic);
-                const auto a = mesh->Node(ia).Transformed(loc.Transformation()).XYZ();
-                const auto b = mesh->Node(ib).Transformed(loc.Transformation()).XYZ();
-                const auto c = mesh->Node(ic).Transformed(loc.Transformation()).XYZ();
-                const auto weight = std::abs((b-a).Crossed(c-a).Dot(axis));
-                if (weight > area) {
-                    const gp_Pnt candidate((a+b+c) / 3.);
-                    if (v->navigationLayout().contains(v->project(candidate))) continue;
-                    area = weight;
-                    target = candidate;
-                }
-            }
-        }
+        if (!node.shape.IsNull()) considerTriangles(v, node, axis, best);
     }
-    require(area > 0., "no projected surface available");
-    const auto p = v->project(target);
+    require(best.area > 0., "no projected surface available");
+    const auto p = best.point;
     require(v->rect().contains(p.toPoint()), "projected point outside the viewport");
     QElapsedTimer timer;
     timer.start();
@@ -524,7 +546,7 @@ void reportTimings(const StepTimings& t) {
             {"definitions",t.definitions},{"slowDefinitions",slow}});
 }
 
-QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = false) {
+QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = false, bool reload = false) {
     auto* v = w.viewport();
     QEventLoop loop;
     QElapsedTimer timer;
@@ -581,7 +603,11 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
         });
     }
     timer.start();
-    w.replaceFile(path);
+    if (reload) {
+        auto* action = w.findChild<QAction*>("reloadModel");
+        require(action && action->isEnabled(), "reload disabled");
+        action->trigger();
+    } else w.replaceFile(path);
     require(loop.exec() == 0 && firstFrame > 0 && ais >= 0 && !w.loading(), "open or frame failed");
     sampler.stop();
     const auto doc = v->document();
@@ -589,6 +615,18 @@ QJsonObject openModel(MainWindow& w, const QString& path, bool privateModel = fa
     if (privateModel) {
         const auto& t = doc->stepTimings;
         reportPeak("firstFrame");
+#ifdef RCV_ENABLE_SLDPRT
+        if (doc->sourceFormat == "SLDPRT") {
+            require(doc->sldprt && !t.reused && !t.diskHit && !previewFrames, "unexpected mesh cache or preview");
+            const auto& info = *doc->sldprt;
+            return {{"event", "localOpen"}, {"format", doc->sourceFormat}, {"complete", doc->complete},
+                    {"canMeasure", doc->canMeasure()}, {"reload", reload}, {"treeMs", ms(w.treeSetupNs())},
+                    {"containerMs", ms(info.containerNs)}, {"decodeMs", ms(info.decodeNs)},
+                    {"meshMs", ms(info.meshNs)}, {"verifyMs", ms(info.verifyNs)},
+                    {"submitMs", ms(ais)}, {"installedMs", ms(installed)}, {"firstFrameMs", ms(firstFrame)},
+                    {"rssBytes", residentBytes()}, {"scene", sceneStats(v)}};
+        }
+#endif
         if (doc->recovery) {
             const auto& r=*doc->recovery;
             require(!doc->complete && r.affectedInstances>0 && !measure(*doc,MeasureMode::Bounds).ok()
@@ -769,6 +807,26 @@ void settle() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void sixViews(Viewport* v, const std::function<void(int)>& capture = {}) {
+    for (int i = 0; i < 6; ++i) {
+        v->setOrientation(Orientation::Iso);
+        require(QTest::qWaitFor([&]{return v->navigationLayout().aligned==-1;},10000),
+                "isometric frame failed");
+        const auto p = v->navigationLayout().node[i];
+        mouse(v, QEvent::MouseButtonPress, p, Qt::LeftButton);
+        mouse(v, QEvent::MouseButtonRelease, p, Qt::LeftButton);
+        require(QTest::qWaitFor([&]{return v->navigationLayout().aligned == i;},10000),
+                "axis orientation failed");
+        if (capture) capture(i);
+        const auto c = v->navigationLayout().center;
+        mouse(v, QEvent::MouseButtonPress, c, Qt::LeftButton);
+        mouse(v, QEvent::MouseButtonRelease, c, Qt::LeftButton);
+        require(QTest::qWaitFor([&]{return v->navigationLayout().aligned == (i^1);},10000),
+                "axis reversal failed");
+    }
+    report({{"event", "sixViews"}, {"passed", true}, {"reversals",6}});
+}
+
 void isolate(const QDir& dir) {
     auto sample = [](const QString& group, int iteration, QJsonObject row = {}) {
         settle();
@@ -835,7 +893,7 @@ void isolate(const QDir& dir) {
     }
 }
 
-void cycles(const QDir& dir) {
+void cycles(const QDir& dir, const QString& privatePath = {}) {
     QVector<std::weak_ptr<const Document>> documents;
     QVector<std::weak_ptr<const XdeStorage>> stores;
     QTemporaryDir temp;
@@ -853,23 +911,40 @@ void cycles(const QDir& dir) {
 #endif
             MainWindow w;
             expose(w);
-            row = openModel(w, dir.filePath(name));
+            const bool local = !privatePath.isEmpty();
+            row = local ? openModel(w, privatePath, true) : openModel(w, dir.filePath(name));
             auto* v = w.viewport();
             row["liveContexts"] = Viewport::liveContexts();
             row["liveDrivers"] = Viewport::liveDrivers();
             documents.append(v->document());
             stores.append(v->document()->xde);
             if (i % 3 == 0) {
+                const auto before = v->document();
                 QSignalSpy replaced(&w, &MainWindow::opened);
                 QSignalSpy failed(&w, &MainWindow::openFailed);
-                w.replaceFile(dir.filePath(files.last()));
+                w.replaceFile(local ? privatePath : dir.filePath(files.last()));
                 require(w.loading(), "cancelled request was not started");
+                QElapsedTimer elapsed;
+                elapsed.start();
                 w.cancelLoad();
                 require(QTest::qWaitFor([&] { return !w.loading(); }, 30000)
-                        && replaced.isEmpty() && failed.isEmpty() && documents.last().lock() == v->document(),
+                        && replaced.isEmpty() && failed.isEmpty(),
                         "late callback changed the current model");
-                row["cancelledOpen"] = files.last();
-            } else if (i % 3 == 1) {
+                const auto after = v->document();
+                // Cancellation can coincide with the *previous* model's
+                // independent index publication. Its display must be intact.
+                if (before != after) {
+                    require(local && before->sldprt && !before->hasSldprtIndex() && after &&
+                            after->hasSldprtIndex() && before->generation == after->generation &&
+                            before->sldprt->source.digest == after->sldprt->source.digest &&
+                            before->nodes.size() == after->nodes.size(), "cancel replaced document");
+                    for (int n=0; n<before->nodes.size(); ++n)
+                        require(before->nodes[n].shape.IsSame(after->nodes[n].shape), "cancel replaced display");
+                    documents.append(after);
+                }
+                if (local) row["cancelMs"] = ms(elapsed.nsecsElapsed());
+                else row["cancelledOpen"] = files.last();
+            } else if (!local && i % 3 == 1) {
                 const auto output = temp.filePath(QString::number(i) + ".glb");
                 require(exportGlb(*v->document(), output, false).isEmpty() && QFileInfo(output).size() > 0,
                         "GLB export failed");
@@ -900,6 +975,181 @@ void cycles(const QDir& dir) {
     require(Viewport::liveContexts() == 0 && Viewport::liveDrivers() == 0,
             "retained interactive context or driver after cycles");
 }
+
+#ifdef RCV_ENABLE_SLDPRT
+// A triangle centroid is only a proposed click. Count distinct visible hits
+// returned by the viewport and spread subsequent probes across the image.
+double pickMesh(MainWindow& w, bool verify) {
+    auto* v = w.viewport();
+    const auto doc = v->document();
+    auto* panel = w.findChild<AssemblyPanel*>();
+    auto* tree = w.findChild<QTreeView*>("assemblyTree");
+    require(panel && tree && doc->meshOnly() && doc->sourceFormat == "SLDPRT", "mesh tree unavailable");
+    const auto eye = v->camera().eye;
+    QVector<Probe> targets;
+    QSet<int> leaves;
+    for (int i = 0; i < doc->nodes.size(); ++i) {
+        if (!v->isDisplayed(i)) continue;
+        leaves.insert(i);
+        Probe target;
+        considerTriangles(v, doc->nodes[i], gp_XYZ(eye[0],eye[1],eye[2]), target);
+        if (target.area > 0 && v->rect().contains(target.point.toPoint())) targets.append(target);
+    }
+    QSet<int> picked;
+    QVector<QPointF> points;
+    double firstMs = 0;
+    const int goal = verify ? 3 : 1;
+    for (int attempt = 0; attempt < 96 && !targets.isEmpty() && picked.size() < goal; ++attempt) {
+        auto score = [&](const Probe& probe) {
+            if (points.empty()) return probe.area;
+            double gap = v->width() + v->height();
+            for (auto p : std::as_const(points)) gap = std::min(gap, QLineF(p,probe.point).length());
+            return gap;
+        };
+        auto it = std::max_element(targets.begin(),targets.end(),
+            [&](const Probe& a, const Probe& b){ return score(a) < score(b); });
+        // A run of adjacent fasteners is not evidence that the rest of the
+        // scene is selectable. Require room between every pair of clicks.
+        if (!points.isEmpty() && score(*it) < .15 * std::min(v->width(),v->height())) break;
+        const auto p = it->point;
+        targets.erase(it);
+        QElapsedTimer timer;
+        timer.start();
+        mouse(v, QEvent::MouseButtonPress, p, Qt::LeftButton);
+        mouse(v, QEvent::MouseButtonRelease, p, Qt::LeftButton);
+        const auto hit = v->selected();
+        if (!hit.valid() || picked.contains(hit.node)) continue;
+        if (picked.isEmpty()) firstMs = ms(timer.nsecsElapsed());
+        const QSet<int> only{hit.node};
+        const auto row = tree->currentIndex();
+        require(hit.generation == doc->generation && v->isDisplayed(hit.node) && v->selectedNodes() == only &&
+                panel->selectedLeaves() == only && row.isValid() && row.data(Qt::UserRole).toInt() == hit.node,
+                "mesh selection and structure tree disagree");
+        picked.insert(hit.node);
+        points.append(p);
+        if (!verify) break;
+        require(!measure(*doc,MeasureMode::Diameter,hit).ok() &&
+                !validateInput(*doc,MeasureMode::Minimum,hit,false).isEmpty() &&
+                measureBounds(*doc,only).ok() == doc->complete, "mesh measurement permission mismatch");
+        v->clearSelection();
+        tree->scrollTo(row);
+        const auto target = tree->visualRect(row).center();
+        require(tree->indexAt(target) == row, "tree row unavailable");
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, target);
+        require(v->selectedNodes() == only, "tree did not select the picked body");
+        panel->toggleTransparent();
+        require(panel->transparent() == only && v->transparency(hit.node) > 0., "mesh transparency failed");
+        panel->toggleTransparent();
+        panel->isolate();
+        require(panel->hidden() == leaves - only, "incorrect isolated mesh set");
+        for (int i : std::as_const(leaves))
+            require(v->isDisplayed(i) == (i == hit.node), "isolation changed another mesh");
+        panel->restoreIsolation();
+        panel->hideSelected();
+        require(panel->hidden() == only && !v->isDisplayed(hit.node), "incorrect hidden mesh set");
+        panel->showAll();
+        for (int i : std::as_const(leaves))
+            require(v->isDisplayed(i) && v->transparency(i) == 0., "mesh display was not restored");
+    }
+    require(picked.size() == goal, "not enough separated, distinct visible mesh picks");
+    v->clearSelection();
+    report({{"event","localPick"},{"pickMs",firstMs},{"distinct",picked.size()},
+            {"treeAndDisplayChecked",verify},{"activationMs",ms(v->stats().activationNs)}});
+    return firstMs;
+}
+
+void checkMeshPermissions(MainWindow& w) {
+    const auto doc = w.viewport()->document();
+    auto* measureDock = w.findChild<QDockWidget*>("measureDock");
+    auto* clip = w.findChild<QDockWidget*>("clipDock");
+    auto* png = w.findChild<QAction*>("exportPng");
+    auto* glb = w.findChild<QAction*>("exportGlb");
+    const auto bounds = measure(*doc,MeasureMode::Bounds);
+    require(measureDock && clip && png && png->isEnabled() && glb && glb->isEnabled() &&
+            measureDock->toggleViewAction()->isEnabled() == doc->canMeasure() &&
+            clip->toggleViewAction()->isEnabled() == doc->complete && !w.viewport()->clipped() &&
+            doc->canMeasure() == (doc->complete || doc->hasSldprtIndex()) && bounds.ok() == doc->complete &&
+            (doc->complete ? bounds.category == "mesh_approx" :
+                             doc->partialMeasurement == doc->hasSldprtIndex() && glb->text().contains("部分模型")),
+            "mesh permissions inconsistent");
+    report({{"event","localPermissions"},{"meshOnly",true},{"nativeIndex",doc->hasSldprtIndex()},{"approximateBounds",bounds.ok()},
+            {"clipAllowed",clip->toggleViewAction()->isEnabled()},{"partialExport",!doc->complete}});
+}
+
+void checkMeshViews(Viewport* v, const QString& shots) {
+    // No files are written by default. Restrict explicit saves to a new
+    // directory under this checkout's private test area.
+    if (!shots.isEmpty()) {
+        const auto path = QDir(shots).absolutePath();
+        const auto root = QDir("work/local/sldprt").absolutePath();
+        require(isLocalPath(shots) && QFileInfo("work/STATUS.md").isFile() &&
+                path.startsWith(root + "/") && !QFileInfo::exists(path), "use a new local SLDPRT directory");
+        for (auto part = path; part.startsWith(QDir("work").absolutePath()); part = QFileInfo(part).absolutePath()) {
+            const QFileInfo info(part);
+            require(!info.isSymLink() && !info.isAlias(), "linked screenshot directory");
+        }
+        require(QDir().mkpath(path), "cannot create local screenshot directory");
+    }
+    auto capture = [&](int axis) {
+        static const QStringList names{"right","left","top","bottom","front","back","iso"};
+        const auto frame = v->captureFrame();
+        const auto pixels = v->pixelMap();
+        require(!frame.isNull() && frame.size() == QSize(pixels.pixelWidth,pixels.pixelHeight),
+                "missing or incorrectly sized viewport frame");
+        // Check the centre of the fitted view, excluding the corner gizmo.
+        const auto background = frame.pixel(0,0);
+        bool visible = false;
+        for (int y = frame.height()/6; y < 5*frame.height()/6 && !visible; y += 4)
+            for (int x = frame.width()/6; x < 5*frame.width()/6 && !visible; x += 4)
+                visible = frame.pixel(x,y) != background;
+        require(visible, "blank mesh view");
+        if (!shots.isEmpty()) {
+            const auto file = QDir(shots).filePath(names.at(axis) + ".png");
+            require(savePng(file,frame,false).isEmpty() && QFileInfo(file).size() > 0 &&
+                    QImage(file,"PNG").size() == frame.size(), "private PNG write or readback failed");
+        } else {
+            QBuffer buffer;
+            require(buffer.open(QIODevice::WriteOnly) && frame.save(&buffer,"PNG") &&
+                    QImage::fromData(buffer.data(),"PNG").size() == frame.size(), "PNG encode or decode failed");
+        }
+    };
+    v->setOrientation(Orientation::Iso);
+    capture(6);
+    sixViews(v,capture);
+    v->setOrientation(Orientation::Iso);
+    report({{"event","meshViews"},{"pngChecked",7},{"saved",!shots.isEmpty()}});
+}
+
+void meshBench(MainWindow& w, const QString& path, bool verify, bool openOnly, bool repeat, const QString& shots) {
+    QVector<double> frames, picks;
+    auto* v = w.viewport();
+    for (int i = 0; i <= (repeat ? 5 : 0); ++i) {
+        const auto generation = v->document()->generation;
+        auto row = openModel(w,path,true,i > 0);
+        require(v->document()->generation != generation && v->selectedNodes().empty(), "stale mesh after open");
+        row["iteration"] = i;
+        report(row);
+        const double picked = pickMesh(w,verify && !i);
+        checkMeshPermissions(w);
+        if (i) {
+            frames.append(row["firstFrameMs"].toDouble());
+            picks.append(picked);
+        }
+    }
+    if (repeat) {
+        std::sort(frames.begin(),frames.end());
+        std::sort(picks.begin(),picks.end());
+        report({{"event","warmMedian"},{"samples",frames.size()},{"firstFrameMs",frames.at(2)},{"pickMs",picks.at(2)}});
+    }
+    if (verify || !shots.isEmpty()) checkMeshViews(v,shots);
+    if (!openOnly) {
+        settle();
+        rotate(v,true,true);
+        reportPeak("afterRotation");
+    }
+    require(w.close(), "mesh window did not close");
+}
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -912,6 +1162,15 @@ int main(int argc, char** argv) {
         const bool repeat = args.removeAll("--repeat") != 0;
         const bool openOnly = args.removeAll("--open-only") != 0;
         const bool verify = args.removeAll("--verify-local") != 0;
+        const bool onlyCycles = args.removeAll("--cycles-only") != 0;
+#ifdef RCV_ENABLE_SLDPRT
+        QString shots;
+        if (const auto pos = args.indexOf("--sldprt-shots"); pos >= 0) {
+            require(pos + 1 < args.size() && !args[pos+1].isEmpty(), "missing private screenshot directory");
+            shots = args.at(pos+1);
+            args.remove(pos,2);
+        }
+#endif
         std::shared_ptr<StepCache> cache;
         if (const auto pos = args.indexOf("--cache-dir"); pos >= 0) {
             require(pos + 1 < args.size() && QDir::isAbsolutePath(args[pos+1]),
@@ -927,6 +1186,24 @@ int main(int argc, char** argv) {
             require(QApplication::platformName() == nativePlatform, "native desktop required");
             const auto path = args[2];
             const auto suffix = QFileInfo(path).suffix().toLower();
+#ifdef RCV_ENABLE_SLDPRT
+            if (suffix == "sldprt") {
+                require(!onlyCycles || (!repeat && !verify && !openOnly && shots.isEmpty() && !cache),
+                        "run mesh cycles separately");
+                auto environment = machine();
+                environment["display"] = "shaded";
+                report(environment);
+                if (onlyCycles) cycles({},path);
+                else {
+                    MainWindow w({},systemMemory,cache);
+                    expose(w);
+                    meshBench(w,path,verify,openOnly,repeat,shots);
+                }
+                return 0;
+            }
+            require(shots.isEmpty(), "private screenshots require a local SLDPRT");
+#endif
+            require(!onlyCycles, "private model cycles require SLDPRT");
             require(suffix == "stp" || suffix == "step" || suffix == "x_t", "provide one local STEP or X_T");
             report(machine());
             MainWindow w({}, systemMemory, cache);
@@ -954,22 +1231,7 @@ int main(int argc, char** argv) {
                 QTest::qWait(1300);
                 report({{"event", "stationary"}, {"frames", frames.size()}, {"durationMs", watch.elapsed()}});
             }
-            for (int i = 0; i < 6; ++i) {
-                w.viewport()->setOrientation(Orientation::Iso);
-                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned==-1;},10000),
-                        "isometric frame failed");
-                const auto p = w.viewport()->navigationLayout().node[i];
-                mouse(w.viewport(), QEvent::MouseButtonPress, p, Qt::LeftButton);
-                mouse(w.viewport(), QEvent::MouseButtonRelease, p, Qt::LeftButton);
-                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned == i;},10000),
-                        "axis orientation failed");
-                const auto c = w.viewport()->navigationLayout().center;
-                mouse(w.viewport(), QEvent::MouseButtonPress, c, Qt::LeftButton);
-                mouse(w.viewport(), QEvent::MouseButtonRelease, c, Qt::LeftButton);
-                require(QTest::qWaitFor([&]{return w.viewport()->navigationLayout().aligned == (i^1);},10000),
-                        "axis reversal failed");
-            }
-            report({{"event", "sixViews"}, {"passed", true}, {"reversals",6}});
+            sixViews(w.viewport());
             auto* view=w.viewport();
             // Check isolation on a visible leaf without serializing
             // model data, or creating a screenshot of private geometry.
@@ -1010,7 +1272,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         require(!repeat && !openOnly && !verify && !cache, "private model option requires --model");
-        const bool onlyCycles = args.removeAll("--cycles-only") != 0;
+#ifdef RCV_ENABLE_SLDPRT
+        require(shots.isEmpty(), "private screenshots require --model");
+#endif
         const bool controls = args.removeAll("--isolate") != 0;
         require(args.size() == 2 && !(controls && onlyCycles) && QApplication::platformName() == nativePlatform,
                 "usage on native desktop: rcv_bench fixtures [--cycles-only | --isolate]");

@@ -1,6 +1,9 @@
 #include "cad/Measure.h"
 #include "cad/CurveExtrema.h"
 #include "cad/Construction.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "cad/SldprtIndex.h"
+#endif
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -14,10 +17,14 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <utility>
@@ -40,6 +47,14 @@ bool empty(const Entity& e) {
     return e.node == -1 && e.generation == 0 && e.shape.IsNull() && e.snap == SnapKind::Original;
 }
 
+bool sameTarget(const Entity& a, const Entity& b) {
+    if (a.node != b.node) return false;
+#ifdef RCV_ENABLE_SLDPRT
+    if (a.sldBinding || b.sldBinding) return sldprt::sameSource(a,b);
+#endif
+    return a.shape.IsSame(b.shape);
+}
+
 void validateOwner(const Document& doc, const Entity& e, MeasureMode mode) {
     if (e.generation != doc.generation || e.node < 0 || e.node >= doc.nodes.size())
         throw Invalid{"选择已失效，请从当前模型重新选择。"};
@@ -50,6 +65,20 @@ void validateOwner(const Document& doc, const Entity& e, MeasureMode mode) {
     const auto& owner = node.shape;
     if (owner.IsNull() || e.shape.IsNull())
         throw Invalid{"请选择有效几何。"};
+#ifdef RCV_ENABLE_SLDPRT
+    if (doc.hasSldprtIndex() && !bounds) {
+        if (!sldprt::owns(doc,e))
+            throw Invalid{"请选择当前零件中已核验的原始几何。"};
+        if (mode == MeasureMode::Minimum && e.shape.ShapeType() != TopAbs_EDGE)
+            throw Invalid{"最小距离仅支持已核验的有限直边、圆边和圆弧。"};
+        if (e.shape.ShapeType() == TopAbs_FACE && !matchesSupport(e.shape,faceUse(mode))) {
+            const bool ball = mode == MeasureMode::Diameter &&
+                BRepAdaptor_Surface(TopoDS::Face(e.shape),false).GetType() == GeomAbs_Sphere;
+            if (!ball) throw Invalid{"此工具不支持所选原始曲面。"};
+        }
+        return;
+    }
+#endif
     if (doc.sourceFormat == "STEP" && doc.stepAccess(node) == StepAccess::Preview)
         throw Invalid{"此处仅供预览，不能用于精确测量或辅助构造。"};
     const auto& allowed = node.measurementGeometry;
@@ -233,7 +262,12 @@ void checkDocument(const Document& doc, MeasureMode mode) {
             throw Invalid{"长度单位未确认，已停用测量。"};
         throw Invalid{"模型不完整，未能确认可测量的几何。"};
     }
-    if (mode != MeasureMode::Bounds && doc.meshOnly())
+    if (doc.hasSldprtIndex() && mode == MeasureMode::Bounds && !doc.complete)
+        throw Invalid{"当前零件仅支持已核验的局部解析几何测量。"};
+    if (!doc.hasSldprtIndex() && (mode == MeasureMode::ArcLength || mode == MeasureMode::SurfaceInfo ||
+                                 mode == MeasureMode::AxisDistance))
+        throw Invalid{"此工具需要已核验的 SLDPRT 原始几何。"};
+    if (mode != MeasureMode::Bounds && doc.meshOnly() && !doc.hasSldprtIndex())
         throw Invalid{"网格仅支持近似外形尺寸。"};
 }
 
@@ -366,14 +400,15 @@ void minimum(Measurement& m, const Entity& first, const Entity& second, bool par
     const auto a = finiteShape(first.shape, partial), b = finiteShape(second.shape, partial);
     if ((a.ShapeType() == TopAbs_SOLID) != (b.ShapeType() == TopAbs_SOLID))
         throw Invalid{"实体间隙需要选择两个实体。"};
-    if (first.node == second.node && a.IsSame(b))
+    if (sameTarget(first,second) || (first.node == second.node && a.IsSame(b)))
         throw Invalid{"请重新选择两个不同对象。"};
     const BRepExtrema_DistShapeShape solver(a, b);
     if (!solver.IsDone() || !solver.NbSolution() || !finite(solver.Value()) || solver.Value() < 0)
         throw Invalid{"最小距离计算未收敛。"};
     m.value = solver.Value();
     m.category = "brep";
-    m.note = a.ShapeType() == TopAbs_SOLID ? "实体最小距离" : "有限边界最小距离";
+    m.note = first.sldBinding ? "两条有限边的最小距离" :
+             a.ShapeType() == TopAbs_SOLID ? "实体最小距离" : "有限边界最小距离";
     if (solver.InnerSolution() || m.value <= Precision::Confusion())
         m.note += "，公差内无正间隔，不能据此判断干涉或穿透量。";
     for (int i = 1; i <= solver.NbSolution(); ++i) {
@@ -386,10 +421,109 @@ void minimum(Measurement& m, const Entity& first, const Entity& second, bool par
     throw Invalid{"未得到与最小距离一致的见证点。"};
 }
 
+gp_Ax1 revolutionAxis(const Entity& e) {
+    const auto surface = faceSurface(e.shape);
+    switch (surface.GetType()) {
+    case GeomAbs_Cylinder: return surface.Cylinder().Axis();
+    case GeomAbs_Cone: return surface.Cone().Axis();
+    case GeomAbs_Torus: return surface.Torus().Axis();
+    default: throw Invalid{"请选择具有唯一回转轴的圆柱面、圆锥面或圆环面。"};
+    }
+}
+
+void axisDistance(Measurement& m, const Entity& first, const Entity& second) {
+    const auto a = revolutionAxis(first), b = revolutionAxis(second);
+    const gp_Vec u(a.Direction()), v(b.Direction()), w(a.Location(),b.Location());
+    const gp_Vec n = u.Crossed(v);
+    const double sinAngle = n.Magnitude();
+    if (sinAngle <= Precision::Angular()) {
+        m.a = a.Location();
+        m.b = b.Location().Translated(v * -w.Dot(v));
+        m.value = w.Crossed(v).Magnitude();
+    } else {
+        // Outside OCCT's parallel tolerance, never silently round to parallel.
+        // The two-axis system has determinant sin²(theta). Below machine
+        // epsilon its intersection can jump far beyond the part.
+        if (n.SquareMagnitude() <= std::numeric_limits<double>::epsilon())
+            throw Invalid{"两条轴线接近平行，无法稳定确定公垂线。请选择其他曲面。"};
+        // Solve the common perpendicular of skew axes, then check the
+        // witnesses independently against both directions and the distance.
+        const double t = w.Crossed(v).Dot(n) / n.SquareMagnitude();
+        const double s = w.Crossed(u).Dot(n) / n.SquareMagnitude();
+        m.a = a.Location().Translated(u*t);
+        m.b = b.Location().Translated(v*s);
+        m.value = std::abs(w.Dot(n)) / sinAngle;
+    }
+    const gp_Vec segment(m.a,m.b);
+    if (std::abs(segment.Magnitude()-m.value) > Precision::Confusion() ||
+        std::abs(segment.Dot(u)) > Precision::Confusion() || std::abs(segment.Dot(v)) > Precision::Confusion())
+        throw Invalid{"无法稳定确定轴线公垂线，请检查所选曲面。"};
+    m.note = "无限延伸轴线的最短距离";
+}
+
+void surfaceInfo(Measurement& m, const Entity& e) {
+    const auto surface = faceSurface(e.shape);
+    switch (surface.GetType()) {
+    case GeomAbs_Cone: {
+        const auto cone = surface.Cone();
+        m.value = m.semiAngle = std::abs(cone.SemiAngle()) * 180. / std::numbers::pi;
+        m.a = cone.Apex();
+        m.b = surface.Value(0.,std::midpoint(surface.FirstVParameter(),surface.LastVParameter()));
+        m.note = "圆锥半角（母线与轴线的夹角）";
+        return;
+    }
+    case GeomAbs_Torus: {
+        const auto torus = surface.Torus();
+        m.majorRadius = torus.MajorRadius();
+        m.value = m.radius = torus.MinorRadius();
+        m.a = torus.Location().Translated(gp_Vec(torus.XAxis().Direction())*m.majorRadius);
+        m.b = surface.Value(0.,0.);
+        m.note = "圆环面小半径";
+        return;
+    }
+    case GeomAbs_Sphere: {
+        const auto ball = surface.Sphere();
+        m.value = m.radius = ball.Radius();
+        m.a = ball.Location();
+        m.b = surface.Value(0.,0.);
+        m.note = "球面半径";
+        return;
+    }
+    case GeomAbs_Cylinder: {
+        const auto section = roundFeature(e.shape,true);
+        m.value = m.radius = section.radius;
+        m.a = section.center;
+        m.b = section.rim;
+        m.note = "圆柱半径";
+        return;
+    }
+    default: throw Invalid{"请选择圆柱面、圆锥面、球面或圆环面。"};
+    }
+}
+
 void computeAnalytic(Measurement& m, const Entity& first, const Entity& second) {
     const auto& a = first.shape;
     m.category = "analytic";
     switch (m.mode) {
+    case MeasureMode::SurfaceInfo:
+        return surfaceInfo(m,first);
+    case MeasureMode::AxisDistance:
+        return axisDistance(m,first,second);
+    case MeasureMode::ArcLength: {
+        const auto curve = edgeCurve(a);
+        if (curve.GetType() != GeomAbs_Circle) throw Invalid{"弧长需要原始圆边或圆弧。"};
+        const auto arc = roundFeature(a,false);
+        const auto start = curve.FirstParameter(), end = curve.LastParameter();
+        if (end-start > 2.*std::numbers::pi + Precision::PConfusion())
+            throw Invalid{"圆弧参数超出一周。"};
+        m.a = curve.Value(start);
+        m.b = arc.arc ? curve.Value(end) : arc.rim;
+        m.radius = arc.radius;
+        m.value = (end-start)*m.radius;
+        m.sweep = (end-start)*180./std::numbers::pi;
+        m.note = arc.arc ? "圆弧长度" : "整圆周长";
+        return;
+    }
     case MeasureMode::VertexDistance:
         m.a = measurementPoint(first);
         m.b = measurementPoint(second);
@@ -406,6 +540,13 @@ void computeAnalytic(Measurement& m, const Entity& first, const Entity& second) 
         break;
     }
     case MeasureMode::Diameter: {
+        if (first.sldBinding && a.ShapeType()==TopAbs_FACE && faceSurface(a).GetType()==GeomAbs_Sphere) {
+            surfaceInfo(m,first);
+            m.a = m.b.Mirrored(m.a);
+            m.value = m.diameterA = 2.*m.radius;
+            m.note = "球面所在球的直径";
+            return;
+        }
         const auto feature = roundFeature(a, true);
         m.a = feature.rim.Mirrored(feature.center);
         m.b = feature.rim;
@@ -510,7 +651,11 @@ bool matchesSupport(const TopoDS_Shape& face, FaceUse use) {
     if (use == FaceUse::Bounded || face.IsNull() || face.ShapeType() != TopAbs_FACE) return false;
     try {
         const auto type = BRepAdaptor_Surface(TopoDS::Face(face), false).GetType();
-        return type == (use == FaceUse::Plane ? GeomAbs_Plane : GeomAbs_Cylinder);
+        if (use == FaceUse::SurfaceInfo && type == GeomAbs_Sphere) return true;
+        if (use == FaceUse::SurfaceInfo || use == FaceUse::Axis)
+            return type == GeomAbs_Cylinder || type == GeomAbs_Cone || type == GeomAbs_Torus;
+        return (use == FaceUse::Plane && type == GeomAbs_Plane) ||
+               (use == FaceUse::Cylinder && type == GeomAbs_Cylinder);
     } catch (const Standard_Failure&) {
         return false;
     }
@@ -565,8 +710,7 @@ std::optional<gp_Pnt> segmentMidpoint(const TopoDS_Shape& edge) {
 }
 
 bool Measurement::swapInputs() {
-    if (!ok() || mode == MeasureMode::EdgeLength || mode == MeasureMode::Diameter ||
-        mode == MeasureMode::Bounds)
+    if (!ok() || singleInput(mode) || mode == MeasureMode::Bounds)
         return false;
     std::swap(a, b);
     std::swap(diameterA, diameterB);
@@ -585,11 +729,16 @@ QString validateInput(const Document& doc, MeasureMode mode, const Entity& e, bo
             break;
         case MeasureMode::EdgeLength:
         case MeasureMode::Diameter:
+        case MeasureMode::ArcLength:
+        case MeasureMode::SurfaceInfo:
             if (second)
                 return "该测量只需要一个对象。";
             return measure(doc, mode, e).error;
         case MeasureMode::CenterDistance:
             roundFeature(e.shape, false);
+            break;
+        case MeasureMode::AxisDistance:
+            revolutionAxis(e);
             break;
         case MeasureMode::PointPlane:
         case MeasureMode::PointLine:
@@ -629,7 +778,7 @@ Measurement estimateDisplayBounds(const Document& doc, const QSet<int>& visibleL
 Measurement measure(const Document& doc, MeasureMode mode, const Entity& first, const Entity& second) {
     return checked(doc, mode, [&](Measurement& result) {
         const bool bounds = mode == MeasureMode::Bounds;
-        const bool unary = mode == MeasureMode::Diameter || mode == MeasureMode::EdgeLength;
+        const bool unary = singleInput(mode);
         if (!bounds || !empty(first))
             validate(doc, first, mode);
         if (!empty(second)) {
@@ -649,8 +798,7 @@ Measurement measure(const Document& doc, MeasureMode mode, const Entity& first, 
         } else if (mode == MeasureMode::Minimum) {
             minimum(result, first, second, !doc.complete);
         } else {
-            if (!unary && first.node == second.node && first.shape.IsSame(second.shape) &&
-                !pointProjection(mode)) {
+            if (!unary && sameTarget(first,second) && !pointProjection(mode)) {
                 // The center and the two opposite extrema of one rim are
                 // distinct inputs. Treat periodic copies of one point as one.
                 const bool distinctPlanes = first.snap==SnapKind::TangentPlane && second.snap==SnapKind::TangentPlane &&

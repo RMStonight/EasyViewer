@@ -31,6 +31,7 @@ def verify_files(folder):
         raise ValueError("Manifest and files differ: " + str(actual ^ set(expected)))
     # A valid checksum does not make local models or unencrypted caches distributable.
     private = {".evstep", ".evxt", ".step", ".stp", ".x_t", ".x_b", ".iges", ".igs", ".stl", ".glb",
+               ".sldprt", ".sldasm", ".slddrw",
                ".brep", ".pdb", ".log", ".stderr", ".jsonl", ".dmp", ".pfx", ".key", ".pem"}
     if any(Path(name).suffix.lower() in private for name in actual):
         raise ValueError("Model or cache found in the Windows package")

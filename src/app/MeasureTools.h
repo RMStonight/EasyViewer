@@ -107,6 +107,52 @@ public:
             p->drawPolygon(QPolygonF{{2.,y+3.},{7.,y-3.},{22.,y-3.},{17.,y+3.}});
         };
         switch (*tool_) {
+        case MeasureMode::ArcLength:
+            p->drawLine(12,19,3,10);
+            p->drawLine(12,19,21,10);
+            p->setPen(measure);
+            p->drawArc(QRectF(-1,6,26,26),45*16,90*16);
+            point(3,10,1.2);
+            point(21,10,1.2);
+            break;
+        case MeasureMode::SurfaceInfo:
+            p->setBrush(face);
+            p->drawPolygon(QPolygonF{{8,4},{16,4},{21,18},{3,18}});
+            p->drawEllipse(QRectF(3,15,18,6));
+            p->drawEllipse(QRectF(8,2,8,4));
+            p->setPen(measure);
+            p->drawLine(12,18,21,18);
+            point(12,18,1.);
+            break;
+        case MeasureMode::AxisDistance:
+            p->drawLine(5,3,5,21);
+            p->drawLine(19,3,19,21);
+            p->setPen(measure);
+            p->drawLine(5,12,19,12);
+            p->drawPolyline(QPolygonF{{8,9},{5,12},{8,15}});
+            p->drawPolyline(QPolygonF{{16,9},{19,12},{16,15}});
+            break;
+        case MeasureMode::Diameter:
+            p->drawEllipse(QPointF(12,12),8,8);
+            p->setPen(measure);
+            p->drawLine(4,20,20,4);
+            break;
+        case MeasureMode::CenterDistance:
+            p->drawEllipse(QPointF(6,15),4,4);
+            p->drawEllipse(QPointF(18,9),4,4);
+            p->setPen(measure);
+            p->drawLine(6,15,18,9);
+            point(6,15,1.);
+            point(18,9,1.);
+            break;
+        case MeasureMode::PlaneDistance:
+            plane(6);
+            plane(18);
+            p->setPen(measure);
+            p->drawLine(12,6,12,18);
+            point(12,6,.75);
+            point(12,18,.75);
+            break;
         case MeasureMode::VertexDistance:
             p->setPen(measure);
             p->drawLine(4,19,20,5);

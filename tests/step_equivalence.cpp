@@ -347,6 +347,9 @@ QString modeName(MeasureMode mode) {
     case MeasureMode::Bounds: return "bounds";
     case MeasureMode::Minimum: return "minimum";
     case MeasureMode::PointLine: return "pointLine";
+    case MeasureMode::ArcLength: return "arcLength";
+    case MeasureMode::SurfaceInfo: return "surfaceInfo";
+    case MeasureMode::AxisDistance: return "axisDistance";
     }
     throw Failure{"unknown_mode"};
 }

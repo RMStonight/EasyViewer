@@ -4,6 +4,29 @@
 
 此版在 Apple M2、macOS 26.3、SDK 26.2、Apple Clang 17、Qt 6.12.0 和 OCCT 7.9.3 下开发。使用 Homebrew 的 qtbase、opencascade 与 Ninja。本机预设按已装依赖的最低二进制版本设置为 macOS 26.0，其他版本和架构未验证。开发构建依赖本机环境。更多记录见 [开发状态](work/STATUS.md)，内测副本的操作说明见 [使用说明](release/README_使用说明.md)。
 
+## SLDPRT 实验版
+
+[1.2.0](release/v1.2.0.md) 包含 [K3-5](docs/32-sldprt-k35.md)，已验证三种布局的部分单一配置文件。以下命令使用系统 SDK 的 zlib 和原版 OCCT 7.9.3，另建验收目录。回退构建可在新目录显式指定 `-DRCV_ENABLE_SLDPRT=OFF`。
+
+```sh
+cmake --preset release -B build/release-1.2.0 -DRCV_ENABLE_SLDPRT=ON -DRCV_GUI_TESTS=ON
+cmake --build build/release-1.2.0 --parallel 4
+ctest --test-dir build/release-1.2.0 -R '^sldprt_' --no-tests=error --output-on-failure
+open -n build/release-1.2.0/EasyViewer.app
+```
+
+用 ⌘O 的「SOLIDWORKS 零件（实验性）」筛选或直接拖入模型。底栏显示「保存的网格」和可显示体数。通过提示按钮查看空体、含空面的显示体编号，或从「帮助 → 模型加载统计」查看细分数据与耗时。默认采用着色显示，可切换「显示网格边线」。[测试与回退](docs/24-sldprt-plan.md)使用独立目录，私有原件路径只在本机设置。
+
+完整网格可查看近似包围盒。已验证的 6000、11000、18000 单配置布局沿用[方案 C 的 K2](docs/27-sldprt-k2.md)，打开后自动核验原始几何。若核验未通过，仍可查看已打开的网格。看到「可局部精测」后按 M。可点圆柱、圆锥、球面和圆环面查看曲面参数。量边时可选直边长度、弧长或边间最小距离。透明、隐藏、无网格或未核验的对象不可选。无需运行 [K0 逐面重建](docs/25-sldprt-k0.md)。
+
+原件复测只在本机设置 `RCV_SLDPRT_FILE`，将输出保存在本机。第一条适用于三个布局，第二条用于已通过原始几何核验的文件，第三条要求具备全部 19 个场景的几何，适用于 11000 基准件。第四条逐项复读可测特征。完整五件的轮换顺序与统计口径见[实测报告](docs/32-sldprt-k35.md)。
+
+```sh
+build/release-1.2.0/rcv_sldprt_open_speed --model "$RCV_SLDPRT_FILE"
+build/release-1.2.0/rcv_sldprt_speed --model "$RCV_SLDPRT_FILE" --available --verify-source --samples 21
+build/release-1.2.0/rcv_sldprt_speed --model "$RCV_SLDPRT_FILE" --extended --verify-source --samples 2
+build/release-1.2.0/rcv_sldprt_k0 --model "$RCV_SLDPRT_FILE" --verify-geometry --verify-round
+```
 ## 编译和启动
 
 v1.0.1 起，两端都使用原版 OCCT。本机选择 Homebrew 的 opencascade 7.9.3。按 [D28](AGENTS.md) 不再尝试优化内核。开发版构建与启动如下。
@@ -47,9 +70,9 @@ open -a "$PWD/build/release/EasyViewer.app" "$PWD/fixtures/F01_mount.step" "$PWD
 
 读取前检查文件大小、格式和 macOS 可用内存，显示前按展开后的几何和实例数复查。估算无法保证峰值用量。内存不足或文件损坏时会跳过该文件，点击底部「未打开」查看原因。Esc 或「取消」撤回当前及等待中的读取，已打开的窗口不受影响。「文件 → 重新载入当前模型」只替换指定窗口。
 
-macOS 1.1.1 对至少 64 MiB 的 STEP 和至少 16 MiB 的 X_T 文件按阶段检查内存。可直接复用时跳过源文件解析预算。大型 STEP 若按大小估算超出余量，会再按记录和曲面数量估算。一般警告时额外保留 256 MiB，余量足够就继续，并减少并行和预览开销。余量不足时等待，压力严重、读数不可用或预算耗尽时停止。加载统计里的读取预算是预计新增量，实际峰值和打开后驻留量会随模型、显示和缓存路径变化。
+macOS 1.2.0 对至少 64 MiB 的 STEP 和至少 16 MiB 的 X_T 文件按阶段检查内存。可直接复用时跳过源文件解析预算。大型 STEP 若按大小估算超出余量，会再按记录和曲面数量估算。一般警告时额外保留 256 MiB，余量足够就继续，并减少并行和预览开销。余量不足时等待，压力严重、读数不可用或预算耗尽时停止。加载统计里的读取预算是预计新增量，实际峰值和打开后驻留量会随模型、显示和缓存路径变化。
 
-Windows 1.1.1 沿用上述两种文件的监测起点。先检查会话和磁盘缓存，未命中再核算源文件。X_T 文本和解码表按较小的一项估算，分别为 96 MiB 加源文件的 24 倍、864 MiB 加源文件大小。几何分批和显示提交另行核算。Windows 可见物理内存至少 16 GiB 时，快速估算不足的 STEP 可在 1 GiB 内按结构复核，异常拓扑恢复仍限 320 MiB。可用物理内存和剩余提交量共同限制预算。一般警告下仅符合条件的串行转换允许限额收尾，严重压力、采样失败或超预算仍会停止。见 [Windows 实测](release/Windows测试摘要.md)。
+Windows 1.2.0 沿用上述两种文件的监测起点。先检查会话和磁盘缓存，未命中再核算源文件。X_T 文本和解码表按较小的一项估算，分别为 96 MiB 加源文件的 24 倍、864 MiB 加源文件大小。几何分批和显示提交另行核算。Windows 可见物理内存至少 16 GiB 时，快速估算不足的 STEP 可在 1 GiB 内按结构复核，异常拓扑恢复仍限 320 MiB。可用物理内存和剩余提交量共同限制预算。一般警告下仅符合条件的串行转换允许限额收尾，严重压力、采样失败或超预算仍会停止。见 [Windows 实测](release/Windows测试摘要.md)。
 
 ## 打开 X_T
 
@@ -120,8 +143,8 @@ RCV_TIP_FILE="$RCV_XT_FILE" ./build/release/rcv_gui_tests curveSnaps:twin-contou
 ```sh
 bash tools/verify_macos.sh release --gui
 bash tools/archive_macos.sh --release build/release
-(cd build/publish-v1.1.1 && shasum -a 256 -c EasyViewer-1.1.1-macOS-arm64.zip.sha256)
-open -n build/EasyViewer-1.1.1-macOS-arm64/EasyViewer.app
+(cd build/publish-v1.2.0 && shasum -a 256 -c EasyViewer-1.2.0-macOS-arm64.zip.sha256)
+open -n build/EasyViewer-1.2.0-macOS-arm64/EasyViewer.app
 ```
 
 归档命令只在本机打包、解压核验，不联网或发布。保留完整应用目录和框架链接。独立包使用临时签名，未公证。Windows ZIP 和合并校验清单见[双平台发布流程](docs/08-release.md)。
@@ -165,7 +188,7 @@ open "$PWD/build/local-review/EasyViewer.app"
 
 ### 大型 STEP 渐进浏览
 
-1.1.1 使用原版 OCCT 7.9.3。新开本地 STEP 或 STP 默认从 64 MiB 起尝试预览。设置进程环境变量 `EASYVIEWER_STEP_PREVIEW=off` 可关闭本次预览，`on` 可让小样件也尝试装配和网格预览。重新载入正式文档仍保留旧视图。预览不改变正式文档的单位、拓扑或精测权限。
+1.2.0 使用原版 OCCT 7.9.3。新开本地 STEP 或 STP 默认从 64 MiB 起尝试预览。设置进程环境变量 `EASYVIEWER_STEP_PREVIEW=off` 可关闭本次预览，`on` 可让小样件也尝试装配和网格预览。重新载入正式文档仍保留旧视图。预览不改变正式文档的单位、拓扑或精测权限。
 
 | 看到的状态 | 可以做什么 | 限制 |
 |---|---|---|

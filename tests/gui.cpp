@@ -139,6 +139,41 @@ public slots:
 class GuiTests : public QObject {
     Q_OBJECT
 private slots:
+    void startupLabels_data() {
+        QTest::addColumn<bool>("interactive");
+        QTest::newRow("annotation-first") << true;
+        QTest::newRow("static-axis-first") << false;
+    }
+    void startupLabels() {
+        QFETCH(bool, interactive);
+        Viewport view;
+        QSignalSpy errors(&view, &Viewport::failed);
+        view.resize(640,480);
+        view.enableGizmo(interactive);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(view.ready());
+        QTRY_COMPARE(view.navigationLayout().valid, interactive);
+        const auto clean = view.captureFrame();
+        QVERIFY(!clean.isNull());
+        // Capture immediately. Equal-width marks change only the glyphs,
+        // so a deferred or missing first label cannot pass as a leader line.
+        Pinned pin;
+        pin.label = "A";
+        view.setPins({pin});
+        const auto first = view.captureFrame();
+        QVERIFY(!first.isNull() && first != clean);
+        pin.label = "B";
+        view.setPins({pin});
+        const auto second = view.captureFrame();
+        QVERIFY(!second.isNull() && second != first);
+        pin.label = "A";
+        view.setPins({pin});
+        QCOMPARE(view.captureFrame(), first);
+        view.setPins({});
+        QCOMPARE(view.captureFrame(), clean);
+        QVERIFY(errors.isEmpty());
+    }
     void mouseNavigation() {
         MainWindow w;
         w.resize(960,700);

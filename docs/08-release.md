@@ -1,5 +1,34 @@
 # 08　打包、发布与维护
 
+## 1.2.0 双平台发布
+
+按 D46 冻结 T23-K3-5，支持已验证的 6000、11000、18000 单配置布局，保留 SLDPRT 实验性提示。macOS `release` 与 Windows `win11` 预设均启用该功能。保留原版 OCCT 7.9.3。
+
+```sh
+cmake --preset release -B build/release-1.2.0 -DRCV_GUI_TESTS=ON
+cmake --build build/release-1.2.0 --parallel 4
+ctest --test-dir build/release-1.2.0 --output-on-failure --no-tests=error
+bash tools/archive_macos.sh --release build/release-1.2.0
+(cd build/publish-v1.2.0 && shasum -a 256 -c EasyViewer-1.2.0-macOS-arm64.zip.sha256)
+open -n build/EasyViewer-1.2.0-macOS-arm64/EasyViewer.app
+```
+
+- [发布说明](../release/v1.2.0.md)和 [Mac 验收](../release/验收摘要.md)对应本次本机构建。归档脚本核对后缀与功能开关、生成 ZIP 后检查 UTF-8 中文文件名，解压复核签名及清单。保留临时签名、未经公证和跨机未测说明。
+- [Windows 1.2.0 源码交付包](33-windows-120.md)单独存放在 `build/windows-handoff-v1.2.0`。[Windows 本机测试](../release/Windows测试摘要.md)与[逐件实测](../release/EasyViewer-1.2.0-Windows-x64-tests.md)均已回交。开发交接包、私有模型、缓存和原始日志均不得作为公开附件。
+- 按 D47 发布到 [GitHub](https://github.com/RMStonight/EasyViewer/releases/tag/v1.2.0) 和 [Gitee](https://gitee.com/rms-tonight/EasyViewer/releases/tag/v1.2.0)。两个仓库使用同一提交和带注释的标签 `v1.2.0`，标题均为 `EasyViewer 1.2.0`。沿用下文双平台汇合流程，保留原始 ZIP 字节与历史标签。
+
+### T25 核验与附件
+
+回交源码清单 321 项均通过，317 个工程文件中 267 个非 Markdown 文件与 Mac 工作树逐字节一致。与最初交接快照相比，变化仅涉及 14 份文档和验收表的换行符。成品以 Windows 实测包为准，复建 EXE 的时间戳和部分数据段不同。核对 169 项清单、47 个 x64 模块、26 个 OCCT 库、插件、资源、许可和 EXE 的文件及产品版本。macOS 重新解压后复核 174 项清单、54 个 arm64 模块、框架依赖与临时签名。两平台单独的校验文件仅供本地核对。
+
+从 `build/publish-v1.2.0/` 选取以下两个 ZIP 及合并的 `SHA256SUMS`，下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`。两站下载的原始文件应与此表一致。
+
+| 文件 | 字节 | SHA-256 |
+|---|---:|---|
+| `EasyViewer-1.2.0-macOS-arm64.zip` | 46,618,920 | `9fb1d29ee5531dee9339564248d8560bdca6803f00c1ce369623f40cd7361d20` |
+| `EasyViewer-1.2.0-Windows-x64.zip` | 32,507,761 | `ad864aa24f22210a3d51c344a0e8f96c551bf59eeecf37c7f12882101b59879b` |
+| `SHA256SUMS` | 198 | `e7b43dab0c460fc24f3db8ae5b5c50c4442de13dd8d69d49b479632d9571775c` |
+
 ## 交付分级
 
 | 交付物 | 适用对象 | 必须讲清 |

@@ -2,6 +2,7 @@
 
 #include <AIS_InteractiveContext.hxx>
 #include <Aspect_Window.hxx>
+#include <Font_FontMgr.hxx>
 #include <Font_NameOfFont.hxx>
 #include <Graphic3d_ArrayOfSegments.hxx>
 #include <Graphic3d_AspectLine3d.hxx>
@@ -11,15 +12,42 @@
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
 #include <gp_Ax2.hxx>
+#include <QApplicationStatic>
 #include <QLineF>
 #include <QRectF>
 #include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <numbers>
+#include <system_error>
+#include <thread>
 
 namespace rcv {
 namespace {
+// OCCT 7.9 scans the system font directories on first text use. Only
+// initialise the process-wide catalogue here, never glyphs or graphics
+// objects. The GUI joins before any OCCT text path can look it up.
+struct FontCatalog {
+    std::jthread worker;
+
+    FontCatalog() {
+        try {
+            worker = std::jthread([] {
+                try {
+                    Font_FontMgr::GetInstance();
+                } catch (...) {
+                    // The first text draw can retry using OCCT's usual path.
+                }
+            });
+        } catch (const std::system_error&) {
+            // Thread creation is optional. Synchronous loading still works.
+        }
+    }
+};
+// If no label is drawn, the thread joins on application shutdown, before
+// the process-wide OCCT singleton is released. It holds no window pointer.
+Q_APPLICATION_STATIC(FontCatalog, fontCatalog)
+
 constexpr int dimension = 3; // The other three colors are indexed by world axis.
 constexpr int firstInput = dimension + 1;
 constexpr int guideColor = firstInput + 2;
@@ -30,7 +58,7 @@ struct Mark {
     QString text;
     QLineF span;
     int color = dimension;
-    bool angle = false;
+    bool leadersOnly = false;
     QPointF offset{}; // Parallel displacement of a coincident dimension line.
     bool input() const { return color >= firstInput; }
     bool operator==(const Mark&) const = default;
@@ -83,7 +111,7 @@ struct Frame {
             if (mark.input() && box.contains(anchor)) return false;
             if (fallback.isEmpty()) fallback = box;
             for (const auto& other : marks)
-                if (!other.angle && crosses(other.span.translated(other.offset), box)) return false;
+                if (!other.leadersOnly && crosses(other.span.translated(other.offset), box)) return false;
             if (clearSpan.isEmpty()) clearSpan = box;
             for (const auto& used : occupied)
                 if (!used.contains(anchor) && crosses({anchor, box.center()}, used)) return false;
@@ -154,15 +182,16 @@ private:
                 lines.append({mark.span.p1(), span.p1()});
                 lines.append({mark.span.p2(), span.p2()});
             }
-            if (mark.angle) {
-                // The anchors identify faces, not the endpoints of a distance.
+            if (mark.leadersOnly) {
+                // Angles and arcs have reference points. A straight chord
+                // with dimension ticks would suggest a linear distance.
                 lines.append({span.p1(), label.center()});
                 lines.append({span.p2(), label.center()});
             } else {
                 if (!span.isNull()) lines.append(span);
                 lines.append({span.center(), label.center()});
             }
-            if (mark.color == dimension && !span.isNull()) {
+            if (mark.color == dimension && !mark.leadersOnly && !span.isNull()) {
                 const auto tick = normal(span) * (5. * frame.scale);
                 lines.append({span.p1() - tick, span.p1() + tick});
                 lines.append({span.p2() - tick, span.p2() + tick});
@@ -256,6 +285,13 @@ private:
         }
     }
 };
+
+PinLayer::PinLayer() { fontCatalog(); }
+
+void PinLayer::waitForFonts() {
+    auto& worker = fontCatalog->worker;
+    if (worker.joinable()) worker.join();
+}
 
 void PinLayer::update(const Handle(AIS_InteractiveContext)& ctx, const QVector<Pinned>& pins,
                       const InputAnchors& inputs, const SnapMarkers& markers, bool staticAxis) {
@@ -360,7 +396,8 @@ void PinLayer::update(const Handle(AIS_InteractiveContext)& ctx, const QVector<P
         const QLineF span(project(a), project(b));
         const auto extent = QRectF(span.p1(), span.p2()).normalized().adjusted(-1., -1., 1., 1.);
         if (!extent.intersects(viewport)) continue;
-        frame.marks.append({" " + pin.label + " ", span, dimension, pin.result.mode == MeasureMode::PlaneAngle});
+        frame.marks.append({" " + pin.label + " ", span, dimension,
+                            pin.result.angular() || pin.result.mode == MeasureMode::ArcLength});
         if (pin.axisLabels[0].isEmpty()) continue;
 
         // Resolve in world space before projection, including the signed Z step.
@@ -378,6 +415,7 @@ void PinLayer::update(const Handle(AIS_InteractiveContext)& ctx, const QVector<P
             frame.marks.append({" " + pin.axisLabels[i] + " ", {chain[i], chain[i+1]}, i});
     }
     if (frame.marks.isEmpty() && frame.symbols.isEmpty()) return clear(ctx);
+    if (!frame.marks.isEmpty()) waitForFonts();
     const bool fresh = overlay_.IsNull();
     if (fresh) overlay_ = new Overlay;
     else if (overlay_->frame == frame) return;

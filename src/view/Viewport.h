@@ -32,6 +32,9 @@ public:
     ~Viewport() override;
     void shutdown();
     bool setDocument(DocumentPtr doc);
+#ifdef RCV_ENABLE_SLDPRT
+    void adoptSldprtIndex(DocumentPtr doc);
+#endif
     bool showPreview(const StepPreview&);
     void setPreviewHidden(const QSet<int>& rows);
     void clearPreview();

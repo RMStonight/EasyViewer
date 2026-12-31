@@ -2,6 +2,13 @@
 #include "app/MeasureTools.h"
 #include "cad/GlbImport.h"
 #include "cad/XtImport.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "cad/SldprtIndex.h"
+#include <BRep_Builder.hxx>
+#include <Poly_Triangulation.hxx>
+#include <TopoDS_Face.hxx>
+#include <numbers>
+#endif
 #include "xt_sample.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -47,6 +54,64 @@ class MeasurePanelTests : public QObject {
     Q_OBJECT
 
 private slots:
+#ifdef RCV_ENABLE_SLDPRT
+    void nativeToolsAndPins() {
+        using namespace sldprt;
+        using Mode = MeasureMode;
+        auto doc = std::make_shared<Document>();
+        doc->generation = 23;
+        doc->complete = false;
+        doc->sourceFormat = "SLDPRT";
+        doc->sourceUnit = "m";
+        doc->nodes.resize(1);
+        Handle(Poly_Triangulation) mesh = new Poly_Triangulation(3,1,false,false);
+        mesh->SetNode(1,{0,0,0});
+        mesh->SetNode(2,{2,0,0});
+        mesh->SetNode(3,{0,2,0});
+        mesh->SetTriangle(1,Poly_Triangle(1,2,3));
+        TopoDS_Face face;
+        BRep_Builder().MakeFace(face,mesh);
+        doc->nodes[0].shape = face;
+        auto index = std::make_shared<Index>();
+        const Feature arc{Kind::Circle,{},{},{0,0,1},{1,0,0},2.,0.,std::numbers::pi/2.,5};
+        const Feature cone{Kind::Cone,{},{},{0,0,1},{1,0,0},0.,0.,0.,6,std::numbers::pi/6.};
+        index->nodes = {{{0,1,{arc,cone}}}};
+        doc->sldprt.emplace().index = std::move(index);
+        MeasurePanel panel;
+        auto* modes = panel.findChild<QComboBox*>("measureMode");
+        auto* pin = panel.findChild<QPushButton*>("measurePin");
+        QVERIFY(modes && pin);
+        panel.setDocument(doc);
+        panel.activate();
+        QCOMPARE(modes->count(),12);
+        QCOMPARE(modes->findData(int(Mode::Bounds)),-1);
+        choose(modes,int(Mode::Minimum));
+        QCOMPARE(panel.pickType(),TopAbs_EDGE);
+        QCOMPARE(panel.faceSource(),FaceUse::FiniteEdge);
+        choose(modes,int(Mode::ArcLength));
+        panel.acceptPick(entity(*doc,0,0,0,SnapKind::Original));
+        QVERIFY(panel.result().ok());
+        QVERIFY(panel.resultText().contains("90.00°"));
+        pin->click();
+        QCOMPARE(panel.pins().size(),1);
+        QVERIFY(panel.pins().front().label.contains("Arc  3.14 mm"));
+        choose(modes,int(Mode::SurfaceInfo));
+        panel.acceptPick(entity(*doc,0,0,1,SnapKind::Original));
+        QVERIFY(panel.result().angular());
+        QVERIFY(panel.resultText().contains("60.00°"));
+        pin->click();
+        QCOMPARE(panel.pins().size(),2);
+        QVERIFY(panel.pins().last().label.contains("Half angle  30.00 deg"));
+        choose(modes,int(Mode::AxisDistance));
+        QCOMPARE(panel.faceSource(),FaceUse::Axis);
+        panel.setDocument(load("F01_mount.step",24));
+        QVERIFY(panel.pins().isEmpty() && !panel.result().ok());
+        QCOMPARE(modes->count(),7);
+        for (auto mode : {Mode::ArcLength, Mode::SurfaceInfo, Mode::AxisDistance})
+            QCOMPARE(modes->findData(int(mode)),-1);
+    }
+#endif
+
     void xtExactBoundsScope() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

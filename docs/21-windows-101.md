@@ -1,15 +1,15 @@
-# EasyViewer 1.1.1 · Windows 11 x64 构建
+# EasyViewer 1.2.0 · Windows 11 x64 构建
 
 Windows 定稿采用未修改的 OCCT 7.9.3 和 oneTBB。按 [D28](../AGENTS.md) 只使用上游源码。应用层并发与资源保护见 [17](17-windows-adaptive-import.md)，成品验证见 [Windows 测试摘要](../release/Windows测试摘要.md)。
 
 ## 用现有 SDK 编译
 
-在工程根目录的 VS 2022 x64 Developer PowerShell 中运行。开发机使用 MSVC 19.43、Windows SDK 10.0.22621、CMake 3.30.5、Python 3.9、Qt 6.12.0 MSVC x64、FreeType 2.15.0 和 oneTBB 2022.2.0。SDK 放在忽略目录 `work/local/sdk`，与发布文件分开。验证原生窗口时需登录 Windows 图形桌面。
+在工程根目录的 VS 2022 x64 Developer PowerShell 中运行。开发机使用 MSVC 19.43、Windows SDK 10.0.22621、CMake 3.30.5、Python 3.9、Qt 6.12.0 MSVC x64、FreeType 2.15.0、zlib 1.3.2 和 oneTBB 2022.2.0。SDK 放在忽略目录 `work/local/sdk`，与发布文件分开。验证原生窗口时需登录 Windows 图形桌面。
 
 ```powershell
 $sdk = (Resolve-Path work/local/sdk).Path
 $tbb = "$sdk/onetbb/Library"
-python -B tools/verify_windows.py --gui --stage --qt "$sdk/lib/cmake/Qt6" --occt "$sdk/occt793/cmake" --resources "$sdk/occt793/src" --tbb "$tbb/lib/cmake/tbb" --dll-dir "$tbb/bin" --dll-dir "$sdk/occ/Library/bin"
+python -B tools/verify_windows.py --gui --stage --qt "$sdk/lib/cmake/Qt6" --occt "$sdk/occt793/cmake" --resources "$sdk/occt793/src" --tbb "$tbb/lib/cmake/tbb" --dll-dir "$tbb/bin" --dll-dir "$sdk/occ/Library/bin" --zlib "$sdk/occ/Library"
 if ($LASTEXITCODE) { throw 'Windows 验证失败' }
 cmake --build --preset win11 --target run_win11
 ```
@@ -23,10 +23,10 @@ cmake --build --preset win11 --target run_win11
 ```powershell
 python -B tools/package_windows.py --runtime "$sdk/occ" --tbb "$sdk/onetbb"
 if ($LASTEXITCODE) { throw 'Windows 打包失败' }
-Get-FileHash -Algorithm SHA256 release/EasyViewer-1.1.1-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 release/EasyViewer-1.2.0-Windows-x64.zip
 ```
 
-正式文件为 `release/EasyViewer-1.1.1-Windows-x64.zip` 和同名 `.zip.sha256`。发布正文中的 Windows 内容见 [v1.1.1.md](../release/v1.1.1.md)。macOS 附件由对应环境生成。无需上传开发 SDK、工程交接包或测试资料。
+正式文件为 `release/EasyViewer-1.2.0-Windows-x64.zip` 和同名 `.zip.sha256`。发布正文中的 Windows 内容见 [v1.2.0.md](../release/v1.2.0.md)。macOS 附件由对应环境生成。无需上传开发 SDK、工程交接包或测试资料。
 
 ## 需要重建 OCCT 时
 

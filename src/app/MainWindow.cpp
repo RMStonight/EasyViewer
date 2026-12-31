@@ -6,6 +6,8 @@
 #include "app/ClipPanel.h"
 #include "app/MeasurePanel.h"
 #include "cad/Construction.h"
+#include <BRepAdaptor_Surface.hxx>
+#include <TopoDS.hxx>
 #include "app/OrientationTools.h"
 #include "app/PngExport.h"
 #include <QDockWidget>
@@ -70,7 +72,12 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     auto* file = menuBar()->addMenu(tr("文件"));
     auto* open = file->addAction(tr("打开…"), QKeySequence::Open, this, [this]{
         const auto paths = QFileDialog::getOpenFileNames(this, tr("打开本地模型（可多选）"), {},
+#ifdef RCV_ENABLE_SLDPRT
+            tr("三维模型 (*.step *.stp *.x_t *.iges *.igs *.stl *.glb *.sldprt *.STEP *.STP *.X_T *.IGES *.IGS *.STL *.GLB *.SLDPRT);;"
+               "SOLIDWORKS 零件（实验性） (*.sldprt *.SLDPRT);;"
+#else
             tr("三维模型 (*.step *.stp *.x_t *.iges *.igs *.stl *.glb *.STEP *.STP *.X_T *.IGES *.IGS *.STL *.GLB);;"
+#endif
                "STEP 模型 (*.step *.stp *.STEP *.STP);;Parasolid 文本 (*.x_t *.X_T);;所有文件 (*)"));
         if (!paths.isEmpty()) openFiles(paths);
     });
@@ -120,11 +127,12 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
     gizmo->setCheckable(true);
     gizmo->setChecked(true);
     connect(gizmo,&QAction::toggled,viewport_,&Viewport::enableGizmo);
-    auto* edges = view->addAction(tr("显示边线"));
-    edges->setCheckable(true);
-    edges->setChecked(true);
-    connect(edges, &QAction::toggled, viewport_, &Viewport::setEdges);
-    bar->addAction(edges);
+    edges_ = view->addAction(tr("显示边线"));
+    edges_->setObjectName("showEdges");
+    edges_->setCheckable(true);
+    edges_->setChecked(true);
+    connect(edges_, &QAction::toggled, viewport_, &Viewport::setEdges);
+    bar->addAction(edges_);
     auto* scrolling = view->addAction(tr("双指滚动用于缩放"));
     scrolling->setCheckable(true);
     connect(scrolling, &QAction::toggled, viewport_, &Viewport::setScrollZoom);
@@ -242,8 +250,9 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         // body selection for Bounds, independent of the local A/B inputs.
         QScopedValueRollback guard(changingPickType_, true);
         viewport_->setPickType(type, measure_->pointSource(), measure_->faceSource());
-        viewport_->captureMeasurements(type != TopAbs_SHAPE);
-        if (type == TopAbs_SHAPE && !measure_->selection().isEmpty())
+        const bool capture = type != TopAbs_SHAPE || measure_->mode() == MeasureMode::Diameter;
+        viewport_->captureMeasurements(capture);
+        if (!capture && !measure_->selection().isEmpty())
             viewport_->selectNodes(measure_->selection());
     });
     connect(measure_, &MeasurePanel::inputsChanged, this, &MainWindow::updateMeasurementInputs);
@@ -260,7 +269,9 @@ MainWindow::MainWindow(std::shared_ptr<ModelWindows> windows)
         else if (isGuide(measure_->pointSource()))
             statusBar()->showMessage(tr("这里无法构造%1，请选择可见、完整且光滑的原始几何。")
                                      .arg(MeasurePanel::guideName(measure_->pointSource())),2500);
-        else if (const auto doc = viewport_->document(); doc && doc->recovery)
+        else if (const auto doc = viewport_->document(); doc && doc->hasSldprtIndex())
+            statusBar()->showMessage(tr("未命中可测几何。请放大后选取当前工具支持的可见原始几何。"),3500);
+        else if (doc && doc->recovery)
             statusBar()->showMessage(tr("未命中可测对象。恢复片体仅供预览，请点选完整零件上的可见几何。"),3500);
         else statusBar()->showMessage(tr("未命中，请靠近所需几何再点选。"),2500);
     });
@@ -425,7 +436,17 @@ void MainWindow::updateSelection() {
         if (p) label += tr("    X %1    Y %2    Z %3 mm").arg(mm(p->X()), mm(p->Y()), mm(p->Z()));
     } else {
         const auto doc = viewport_->document();
-        if (type == TopAbs_EDGE) label += tr("边");
+        if (pick.sldBinding && pick.shape.ShapeType()==TopAbs_FACE) {
+            switch (BRepAdaptor_Surface(TopoDS::Face(pick.shape),false).GetType()) {
+            case GeomAbs_Plane: label += tr("平面"); break;
+            case GeomAbs_Cylinder: label += tr("圆柱面"); break;
+            case GeomAbs_Cone: label += tr("圆锥面"); break;
+            case GeomAbs_Torus: label += tr("圆环面"); break;
+            case GeomAbs_Sphere: label += tr("球面"); break;
+            default: label += tr("面"); break;
+            }
+        } else if (pick.sldBinding && measure_->mode() == MeasureMode::Diameter) label += tr("圆边");
+        else if (type == TopAbs_EDGE) label += tr("边");
         else if (type == TopAbs_FACE) label += tr("面");
         else if (!doc->meshOnly() && TopExp_Explorer(pick.shape, TopAbs_SOLID).More()) label += tr("实体");
         else label += tr("结构");
@@ -568,7 +589,7 @@ void MainWindow::endPreview(bool installed) {
 
 void MainWindow::showStepStats() {
     const auto doc = viewport_->document();
-    if (!doc || !doc->generation || (doc->sourceFormat != "STEP" && doc->sourceFormat != "X_T")) return;
+    if (!doc || !doc->generation || (!doc->sldprt && doc->sourceFormat != "STEP" && doc->sourceFormat != "X_T")) return;
     const bool step = doc->sourceFormat == "STEP";
     const auto& t = doc->stepTimings;
     const auto ms = [](qint64 ns){ return QString::number(ns / 1.e6, 'f', 1); };
@@ -586,7 +607,23 @@ void MainWindow::showStepStats() {
     if (t.preflightNs) rows << tr("内存预检 %1 ms").arg(ms(t.preflightNs));
     if (t.sourceEstimate)
         rows << tr("源文件读取预算 %1 MiB（估算新增量）").arg((t.sourceEstimate + 1048575) >> 20);
-    if (!step) {
+    if (doc->sldprt) {
+        const auto& info = *doc->sldprt;
+        const auto& s = info.stats;
+        rows << tr("保存的网格 · 布局 %1 · 米转毫米").arg(info.version)
+             << tr("显示体 %1/%2　空体 %3　含空面的体 %4")
+                    .arg(doc->nodes.size() - 1).arg(s.bodies).arg(s.emptyBodies).arg(s.mixedBodies)
+             << tr("面记录 %1　空面 %2　三角形 %3").arg(s.faces).arg(s.emptyFaces).arg(doc->displayTriangleCount)
+             << tr("容器读取及解压 %1 ms　解析 %2 ms　构造网格 %3 ms")
+                    .arg(ms(info.containerNs), ms(info.decodeNs), ms(info.meshNs));
+#ifdef RCV_ENABLE_SLDPRT
+        if (doc->hasSldprtIndex())
+            rows << tr("原始几何核验 %1 ms　打开至可局部精测 %2 ms").arg(ms(info.indexNs),ms(sldReadyNs_))
+                 << tr("有可精测几何的面 %1 / 非空面 %2").arg(info.measurableFaces).arg(s.faces-s.emptyFaces);
+        else if (!info.source.canIndex()) rows << tr("此布局仅支持网格浏览，暂不支持精测。");
+        else rows << (sldStop_ ? tr("正在后台核验原始几何…") : tr("未通过原始几何核验，保留网格显示。"));
+#endif
+    } else if (!step) {
         rows << tr("源单位 %1").arg(doc->sourceUnit);
         if (t.readNs) {
             rows << tr("读取及还原几何 %1 ms").arg(ms(t.readNs))
@@ -598,7 +635,7 @@ void MainWindow::showStepStats() {
              << tr("装配和拓扑 %1 ms　网格 %2 ms").arg(ms(t.extractNs),ms(t.meshNs))
              << tr("线程上限　拓扑 %1　网格 %2").arg(t.checkWorkers).arg(t.meshWorkers);
     }
-    rows << tr("内容校验 %1 ms　显示提交 %2 ms").arg(ms(t.fingerprintNs),ms(submitNs_));
+    rows << tr("内容校验 %1 ms　显示提交 %2 ms").arg(ms(doc->sldprt ? doc->sldprt->verifyNs : t.fingerprintNs),ms(submitNs_));
     if (t.cacheReadNs || t.cacheWriteNs) {
         rows << tr("缓存读取 %1 ms　写入 %2 ms").arg(ms(t.cacheReadNs),ms(t.cacheWriteNs));
         if (t.cacheFallback == CacheFallback::Budget)
@@ -610,7 +647,7 @@ void MainWindow::showStepStats() {
     }
     if (t.reducedForPressure)
         rows << tr("系统出现内存警告，已按可用余量限制并行和预览。");
-    if (step) rows << tr("累计内存等待 %1 ms（已计入首帧用时）").arg(t.pausedMs);
+    if (step || doc->sldprt) rows << tr("累计内存等待 %1 ms（已计入首帧用时）").arg(t.pausedMs);
     if (t.limitedTransfer)
         rows << tr("转换时出现内存压力，已限制内存增量并下调后续并行度。");
     report.setInformativeText(rows.join('\n'));
@@ -677,6 +714,14 @@ void MainWindow::showStepStats() {
 #endif
             if (t.minRoom) details << tr("网格批次结束时的最小内存余量 %1 MiB").arg(t.minRoom / MiB);
         }
+    } else if (doc->sldprt) {
+        const auto& s = doc->sldprt->stats;
+        details << tr("三角带 %1　顶点记录 %2　声明三角形 %3").arg(s.strips).arg(s.vertices).arg(s.triangles)
+                << doc->warnings;
+        if (!s.examples.isEmpty()) details << tr("三角形诊断样例（按文件顺序，最多 16 面）");
+        for (const auto& issue : s.examples)
+            details << tr("显示体 %1，面 %2　零面积 %3　方向差异 %4")
+                           .arg(issue.body).arg(issue.face).arg(issue.degenerate).arg(issue.opposed);
     } else if (!step && !t.diskHit && !t.reused) {
         const auto& x = t.xt;
         details << tr("各阶段实际经过时间（毫秒）")
@@ -704,7 +749,8 @@ void MainWindow::showStepStats() {
         if (v.firstPickNs) details << tr("首次拾取候选 %1 个").arg(v.firstCandidates);
     }
     details << (v.firstPickNs ? tr("首次拾取检测 %1").arg(ms(v.firstPickNs)) : tr("尚未拾取"))
-            << (measure_->firstExactNs() ? tr("首次成功精测计算 %1").arg(ms(measure_->firstExactNs())) : tr("尚未完成精测"));
+            << (doc->meshOnly() && !doc->hasSldprtIndex() ? tr("保存的网格不支持精测")
+                : measure_->firstExactNs() ? tr("首次成功精测计算 %1").arg(ms(measure_->firstExactNs())) : tr("尚未完成精测"));
     report.setDetailedText(details.join('\n'));
     report.exec();
 }
@@ -735,7 +781,7 @@ void MainWindow::showOpenErrors(const QStringList& errors) {
 
 void MainWindow::updateActions() {
     const auto doc = viewport_->document();
-    stepStats_->setEnabled(!preview_ && doc && doc->generation && (doc->sourceFormat == "STEP" || doc->sourceFormat == "X_T"));
+    stepStats_->setEnabled(!preview_ && doc && doc->generation && (doc->sldprt || doc->sourceFormat == "STEP" || doc->sourceFormat == "X_T"));
     screenshot_->setEnabled(!loading());
     reload_->setEnabled(!sourcePath_.isEmpty() && !loading());
     changeXtUnit_->setEnabled(changeXtUnit_->isVisible() && reload_->isEnabled());
@@ -790,7 +836,9 @@ void MainWindow::exportModel() {
     bool overwrite = false;
     if (!doc->complete) {
         QMessageBox ask(QMessageBox::Warning,tr("导出部分模型"),
-            doc->sourceFormat == "X_T"
+            doc->sldprt
+                ? tr("此 SLDPRT 有缺失网格。GLB 将保留部分模型标记，包含已读入的隐藏显示体及名称，无法补全缺失内容。继续导出吗？")
+            : doc->sourceFormat == "X_T"
                 ? tr("此 X_T 仅部分还原。GLB 将保存已读入的几何，包含近似预览和隐藏件。继续导出吗？")
                 : tr("源模型存在异常。GLB 仅包含已成功读入的几何（含隐藏零件），无法补全缺失内容。继续导出吗？"),
             QMessageBox::Yes | QMessageBox::Cancel,this);
@@ -846,8 +894,57 @@ bool MainWindow::confirmEndSession(bool closing) {
     return ask.clickedButton() == discard || (ask.clickedButton() == save && exportView());
 }
 
+#ifdef RCV_ENABLE_SLDPRT
+void MainWindow::finishSldprt(ImportResult result, const QElapsedTimer& timer) {
+    sldStop_.reset();
+    auto doc = viewport_->document();
+    if (result.document) {
+        viewport_->adoptSldprtIndex(result.document);
+        doc = viewport_->document();
+    }
+    const bool ready = doc->hasSldprtIndex();
+    if (ready) {
+        assembly_->adoptSldprtIndex(doc);
+        measure_->setDocument(doc);
+        warnings_->setText(tr("%1 条提示").arg(doc->warnings.size()));
+        sldReadyNs_ = timer.nsecsElapsed();
+    }
+    const auto reason = result.code == ImportError::ResourceLimit ? tr("内存不足，已停止原始几何核验。")
+        : tr("未能核验原始几何，无法精测。");
+    const auto tip = ready ? tr("按 M 局部精测已核验的原始点、边和解析曲面。")
+        : reason + (doc->complete ? tr("可查看近似包围盒。") : tr("仅供预览。"));
+    auto text = preview_ ? preview_->info : info_->text();
+    text.replace(tr("正在核验原始几何…"),ready ? tr("可局部精测 · M")
+        : doc->complete ? tr("仅近似包围盒") : tr("仅预览"));
+    const auto detail = tip + "\n" + doc->warnings.join('\n');
+    if (preview_) {
+        preview_->info = text;
+        preview_->tooltip = detail;
+        preview_->measureTip = tip;
+        return;
+    }
+    info_->setText(text);
+    info_->setToolTip(detail);
+    auto* action = measureDock_->toggleViewAction();
+    action->setEnabled(doc->canMeasure());
+    action->setToolTip(tip);
+    if (ready) statusBar()->showMessage(tip,4500);
+}
+#endif
+
 bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     if (!viewport_->setDocument(doc)) return false;
+    // Saved triangle strips have artificial seams. Leave them available for
+    // inspection without hiding the surface under strip edges on first open.
+    if (doc->sldprt && !previousEdges_) {
+        previousEdges_ = edges_->isChecked();
+        edges_->setText(tr("显示网格边线"));
+        edges_->setChecked(false);
+    } else if (!doc->sldprt && previousEdges_) {
+        edges_->setText(tr("显示边线"));
+        edges_->setChecked(*previousEdges_);
+        previousEdges_.reset();
+    }
     previewNs_ = preview_ ? preview_->firstNs : 0;
     shadedPreviewNs_ = preview_ ? preview_->shadedNs : 0;
     sourcePath_ = source;
@@ -858,7 +955,10 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     measure_->setDocument(doc);
     auto* measureAction = measureDock_->toggleViewAction();
     measureAction->setEnabled(doc->canMeasure());
-    measureAction->setToolTip(doc->recovery && !doc->canMeasure() ? tr("错误边界已隔离，当前仅供预览。请查看导入诊断。")
+    measureAction->setToolTip(doc->sldprt && !doc->sldprt->source.canIndex()
+        ? (doc->complete ? tr("此布局仅支持近似包围盒，暂不支持精测。") : tr("此布局仅支持网格浏览，部分模型无法测量。"))
+        : doc->sldprt && !doc->complete ? tr("正在核验原始几何，通过后可局部精测。")
+        : doc->recovery && !doc->canMeasure() ? tr("错误边界已隔离，当前仅供预览。请查看导入诊断。")
         : !doc->canMeasure() ? tr("无法确认几何或长度单位，请查看导入诊断。")
         : doc->recovery ? tr("仅可精确测量已核验的原始几何。恢复片体仅供预览。按 M 开关测量工具栏。")
         : !doc->complete ? tr("局部精确测量。世界包围盒可选完整零件，或切换「显示估算」。")
@@ -881,18 +981,24 @@ bool MainWindow::installDocument(DocumentPtr doc, const QString& source) {
     changeXtUnit_->setVisible(xt);
     xtUnitButton_->setVisible(xt);
     if (xt) xtUnitButton_->setText(tr("源单位 %1…").arg(doc->sourceUnit));
-    auto info = xt ? tr("X_T    %1 件").arg(leaves)
+    auto info = doc->sldprt ? tr("SLDPRT    %1 个显示体 · 保存的网格").arg(leaves)
+                   : xt ? tr("X_T    %1 件").arg(leaves)
                    : tr("%1    源 %2    %3 件").arg(doc->sourceFormat, doc->sourceUnit).arg(leaves);
-    if (doc->meshOnly()) info += tr(" · 网格近似");
+    if (doc->sldprt) info += tr(" · 近似");
+    else if (doc->meshOnly()) info += tr(" · 网格近似");
     else if (!doc->solids) info += tr(" · 无实体");
     if (doc->complete) {
         const auto& b = doc->bounds;
         info += tr("     %1 × %2 × %3 mm").arg(mm(b.span(0)),mm(b.span(1)),mm(b.span(2)));
+    } else if (doc->sldprt) {
+        info += tr("    部分模型 · %1 个空面").arg(doc->sldprt->stats.emptyFaces);
     } else if (doc->recovery && doc->canMeasure()) {
         info += tr("    部分模型 · 可局部测量 · %1 个实例有缺失").arg(doc->recovery->affectedInstances);
     } else if (doc->sourceFormat == "X_T" && doc->canMeasure()) {
         info += tr("    部分还原 · 可局部测量");
     } else info += doc->canMeasure() ? tr("    模型有异常 · 可局部测量") : tr("    部分模型 · 仅预览");
+    if (doc->sldprt) info += doc->sldprt->source.canIndex()
+        ? tr(" · 正在核验原始几何…") : tr(" · 网格预览 · 暂不支持精测");
     info_->setText(info);
     info_->setToolTip(doc->complete ? tr("世界轴对齐外形，按 X、Y、Z 排列，含隐藏件")
                                    : doc->warnings.join('\n'));

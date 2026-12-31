@@ -35,7 +35,13 @@ public:
     MeasureMode mode() const;
     TopAbs_ShapeEnum pickType() const;
     SnapKind pointSource() const;
-    FaceUse faceSource() const { return !isGuide(building_) && pickType() == TopAbs_FACE ? faceUse(mode()) : FaceUse::Bounded; }
+    FaceUse faceSource() const {
+        if (isGuide(building_)) return FaceUse::Bounded;
+        if (mode()==MeasureMode::Diameter || mode()==MeasureMode::CenterDistance ||
+            mode()==MeasureMode::ArcLength) return FaceUse::Cylinder;
+        if (mode()==MeasureMode::Minimum && document_ && document_->hasSldprtIndex()) return FaceUse::FiniteEdge;
+        return pickType() == TopAbs_FACE ? faceUse(mode()) : FaceUse::Bounded;
+    }
     const QVector<Entity>& guides() const { return guides_; }
     QVector<Entity> visibleGuides() const;
     bool previewingGuide() const { return isGuide(building_); }

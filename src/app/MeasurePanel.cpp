@@ -24,6 +24,22 @@ namespace rcv {
 namespace {
 using Mode = MeasureMode;
 
+QString annotationPrefix(const Measurement& m) {
+    switch (m.mode) {
+    case Mode::SurfaceInfo:
+        if (m.angular()) return "Half angle  ";
+        return std::isfinite(m.majorRadius) ? "Minor R  " : "R  ";
+    case Mode::ArcLength: return "Arc  ";
+    case Mode::AxisDistance: return "Axis  ";
+    case Mode::Minimum: return "Min  ";
+    case Mode::EdgeLength: return "L  ";
+    case Mode::Diameter: return "Dia  ";
+    case Mode::PlaneAngle:
+    case Mode::Bounds: return {};
+    default: return "D  ";
+    }
+}
+
 QString shapeName(TopAbs_ShapeEnum type) {
     switch (type) {
     case TopAbs_VERTEX: return "顶点";
@@ -57,7 +73,24 @@ public:
         combo_->setAccessibleName(tr("测量方式"));
         combo_->setIconSize({22,22});
         combo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-        auto* group = new QButtonGroup(this);
+        connect(group, &QButtonGroup::idToggled, this, [this](int index, bool checked) {
+            if (checked) combo_->setCurrentIndex(index);
+        });
+        connect(combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+            if (auto* button = group->button(index)) button->setChecked(true);
+        });
+        configure(false,false);
+    }
+
+    bool configure(bool native, bool complete) {
+        const bool bounds = !native || complete;
+        if (!buttons_.isEmpty() && native == native_ && bounds == bounds_) return false;
+        native_ = native;
+        bounds_ = bounds;
+        const QSignalBlocker block(combo_);
+        qDeleteAll(buttons_);
+        buttons_.clear();
+        combo_->clear();
         const auto add = [&](Mode mode, const QString& name, const QString& tip) {
             const QString help = name + " · " + tip;
             const int index = combo_->count();
@@ -77,22 +110,24 @@ public:
             buttons_.append(button);
         };
         add(Mode::VertexDistance, tr("两点距离"), tr("混选顶点、中点、圆心和曲线极点。选圆心显示直径与半径，选两个圆心测中心距"));
-        add(Mode::PointLine, tr("点至直线"), tr("测量点到无限延伸直边、切线、法线或轴线的垂距"));
-        add(Mode::PointPlane, tr("点至平面"), tr("测量点到无限延伸平面或切平面的垂距。垂足可在边界外"));
-        add(Mode::Minimum, tr("最小距离"), tr("选择两条边、两个面、边和面或两个实体，测量最短距离"));
+        if (native) {
+            add(Mode::Diameter, tr("直径"), tr("单击圆边、圆弧、圆柱面或球面，同时显示半径"));
+            add(Mode::CenterDistance, tr("圆心距"), tr("选两条圆边或圆弧，测量空间圆心距"));
+            add(Mode::AxisDistance, tr("轴线距"), tr("选两个圆柱、圆锥或圆环面，测量两条无限延伸轴线的最短距离"));
+            add(Mode::SurfaceInfo, tr("曲面参数"), tr("单击圆柱面或球面看半径，点锥面看半角和顶角，点圆环面看主半径和小半径"));
+            add(Mode::PlaneDistance, tr("平面距离"), tr("选两个平行平面，测量法向距离"));
+        }
+        add(Mode::PointLine, tr("点至直线"), native ? tr("点到无限延伸直边的垂距") : tr("测量点到无限延伸直边、切线、法线或轴线的垂距"));
+        add(Mode::PointPlane, tr("点至平面"), native ? tr("点到无限延伸平面的垂距") : tr("测量点到无限延伸平面或切平面的垂距。垂足可在边界外"));
+        if (native) add(Mode::Minimum, tr("边间最小距离"), tr("两条有限直边、圆边或圆弧之间的最短距离。不可用于判断实体干涉"));
+        else add(Mode::Minimum, tr("最小距离"), tr("选择两条边、两个面、边和面或两个实体，测量最短距离"));
         add(Mode::EdgeLength, tr("直边长度"), tr("选择一条直边，测量两端之间的长度"));
+        if (native) add(Mode::ArcLength, tr("弧长"), tr("沿原始圆弧测量长度，选择整圆时计算周长"));
         add(Mode::PlaneAngle, tr("平面夹角"), tr("选择两个平面，测量 0° 至 90° 的小夹角"));
-        add(Mode::Bounds, tr("世界包围盒"), tr("按模型 X、Y、Z 轴测量跨度。点击视口或左树选件，%1 加选。部分还原时可切换为显示估算").arg(multiSelectKey));
-        // Accessibility actions may change the checked tool without a click.
-        connect(group, &QButtonGroup::idToggled, this, [this](int index, bool checked) {
-            if (checked) combo_->setCurrentIndex(index);
-        });
-        connect(combo_, &QComboBox::currentIndexChanged, this, [group](int index) {
-            if (auto* button = group->button(index)) button->setChecked(true);
-        });
-        // The combo already selected its first item before we connected it.
+        if (bounds) add(Mode::Bounds, native ? tr("近似包围盒") : tr("世界包围盒"), tr("按模型 X、Y、Z 轴测量跨度。点击视口或左树选件，%1 加选。部分还原时可切换为显示估算").arg(multiSelectKey));
         group->button(combo_->currentIndex())->setChecked(true);
         measureWidths();
+        return true;
     }
 
     QSize sizeHint() const override { return full_; }
@@ -143,6 +178,8 @@ private:
         }
     }
     static constexpr int spacing = 1;
+    QButtonGroup* group = new QButtonGroup(this);
+    bool native_ = false, bounds_ = true;
     QComboBox* combo_;
     QVector<QToolButton*> buttons_;
     QSize full_;
@@ -193,6 +230,7 @@ MeasurePanel::MeasurePanel(QWidget* parent) : QWidget(parent) {
     snap_->addItem(tr("曲线极点"), int(SnapKind::Extremum));
     snap_->setToolTip(tr("自动优先捕捉附近的顶点、中点和极点，点击圆边其他位置取圆心。可在 A、B 之间切换。"
                          "曲线极点取圆或椭圆沿世界 X、Y、Z 方向的极值，需靠近目标点。"));
+    snap_->setProperty("fullTip",snap_->toolTip());
     tools->addWidget(snap_);
     target_ = new QComboBox;
     target_->setObjectName("measureTarget");
@@ -359,7 +397,23 @@ MeasureMode MeasurePanel::mode() const { return Mode(mode_->currentData().toInt(
 int MeasurePanel::precision() const { return precision_->value(); }
 
 void MeasurePanel::setDocument(DocumentPtr doc) {
+    const bool native = doc && doc->hasSldprtIndex();
+    const bool adopting = native && document_ && document_->sldprt && !document_->hasSldprtIndex()
+        && document_->generation == doc->generation;
     document_ = std::move(doc);
+    if (static_cast<ModeTools*>(modeTools_)->configure(native,document_ && document_->complete)) {
+        const QSignalBlocker block(snap_);
+        snap_->setToolTip(native ? tr("自动捕捉顶点、直边中点或圆心。选「曲线极点」后靠近圆边沿 X、Y、Z 的极值点。") : snap_->property("fullTip").toString());
+        cadMode_.reset();
+        requested_.reset();
+        if (adopting && active_ && document_->complete) mode_->setCurrentIndex(mode_->findData(int(Mode::Bounds)));
+        changeMode();
+    }
+    if (adopting) {
+        modeTools_->setEnabled(!clipped_);
+        modeTools_->setToolTip({});
+        return;
+    }
     firstExactNs_ = 0;
     lastExactBounds_.reset();
     hidden_.clear();
@@ -376,7 +430,7 @@ void MeasurePanel::setDocument(DocumentPtr doc) {
     clearPins();
     clear();
     setClipped(false);
-    if (document_ && document_->meshOnly()) {
+    if (document_ && document_->meshOnly() && !native) {
         if (!cadMode_) cadMode_ = mode_->currentIndex();
         mode_->setCurrentIndex(mode_->findData(int(Mode::Bounds)));
     } else if (cadMode_) {
@@ -415,7 +469,7 @@ void MeasurePanel::activate() {
     if (active_) return;
     // Set the tool before requesting a pick so re-entry never briefly
     // activates the previous tool's topology on a large assembly.
-    const auto initial = document_ && document_->meshOnly() ? Mode::Bounds : Mode::VertexDistance;
+    const auto initial = cadMode_ ? Mode::Bounds : Mode::VertexDistance;
     snap_->setCurrentIndex(0);
     mode_->setCurrentIndex(mode_->findData(int(initial)));
     active_ = true;
@@ -439,7 +493,7 @@ void MeasurePanel::changeMode() {
     snapLabel_->setVisible(withPoints);
     snap_->setVisible(withPoints);
     target_->clear();
-    if (mode() == Mode::Minimum) {
+    if (mode() == Mode::Minimum && !(document_ && document_->hasSldprtIndex())) {
         for (auto type : {TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID})
             target_->addItem(shapeName(type), int(type));
     }
@@ -457,9 +511,15 @@ TopAbs_ShapeEnum MeasurePanel::pickType() const {
     case Mode::PointLine:
         return first_.node >= 0 && second_.node < 0 && inputType(first_) == TopAbs_VERTEX
             ? (mode()==Mode::PointLine ? TopAbs_EDGE : TopAbs_FACE) : TopAbs_VERTEX;
+    case Mode::SurfaceInfo:
+    case Mode::AxisDistance:
+    case Mode::PlaneDistance:
     case Mode::PlaneAngle: return TopAbs_FACE;
+    case Mode::ArcLength:
+    case Mode::CenterDistance:
     case Mode::EdgeLength: return TopAbs_EDGE;
-    case Mode::Minimum: return TopAbs_ShapeEnum(target_->currentData().toInt());
+    case Mode::Minimum: return document_ && document_->hasSldprtIndex()
+            ? TopAbs_EDGE : TopAbs_ShapeEnum(target_->currentData().toInt());
     default: return TopAbs_SHAPE;
     }
 }
@@ -470,7 +530,17 @@ SnapKind MeasurePanel::pointSource() const {
 }
 
 QString MeasurePanel::pickName() const {
+    if (mode() == Mode::Diameter) return tr("圆边、圆弧、圆柱面或球面");
+    if (mode() == Mode::CenterDistance || mode() == Mode::ArcLength) return tr("圆边或圆弧");
+    if (mode() == Mode::SurfaceInfo) return tr("圆柱面、圆锥面、球面或圆环面");
+    if (mode() == Mode::AxisDistance) return tr("圆柱面、圆锥面或圆环面");
     if (mode() == Mode::EdgeLength) return tr("直线边");
+    if (document_ && document_->hasSldprtIndex()) {
+        if (mode() == Mode::Minimum) return tr("有限直边、圆边或圆弧");
+        if (pointSource() == SnapKind::Extremum) return tr("靠近圆边或圆弧的轴向极点");
+        if (pointSource() == SnapKind::Auto) return tr("自动捕捉顶点、中点或圆心");
+        if (mode() == Mode::PointLine && pickType() == TopAbs_EDGE) return tr("直线边");
+    }
     if (pointSource() == SnapKind::Auto) return tr("自动捕捉顶点、中点、极点或圆心");
     if (pointSource() == SnapKind::CircleCenter) return tr("点圆边或圆弧取圆心");
     if (pointSource() == SnapKind::Extremum) return tr("靠近圆弧或椭圆的轴向极点");
@@ -697,9 +767,10 @@ void MeasurePanel::acceptPick(const Entity& entity) {
         return reject(tr("当前取点方式为%1，请重新选取。").arg(snap_->currentText()));
     // A tree selection may wrap a solid. The service rejects ambiguous compounds.
     const bool wrapped = pickType() == TopAbs_SOLID && (kind == TopAbs_COMPSOLID || kind == TopAbs_COMPOUND);
-    if (kind != pickType() && !wrapped)
+    const bool diameter = mode() == Mode::Diameter && (kind == TopAbs_EDGE || kind == TopAbs_FACE);
+    if (kind != pickType() && !wrapped && !diameter)
         return reject(tr("请在模型上选取%1。").arg(pickName()));
-    const bool single = mode() == Mode::EdgeLength;
+    const bool single = singleInput(mode());
     if (!single && first_.node < 0) {
         const auto error = validateInput(*document_, mode(), entity, false);
         if (!error.isEmpty()) return reject(error);
@@ -711,7 +782,7 @@ void MeasurePanel::acceptPick(const Entity& entity) {
         auto measured = single ? measure(*document_, mode(), entity)
                                : measure(*document_, mode(), first_, entity);
         if (!measured.ok()) return reject(measured.error);
-        if (!firstExactNs_ && !document_->meshOnly()) firstExactNs_ = timer.nsecsElapsed();
+        if (!firstExactNs_ && (!document_->meshOnly() || document_->hasSldprtIndex())) firstExactNs_ = timer.nsecsElapsed();
         if (single) first_ = entity;
         else second_ = entity;
         result_ = std::move(measured);
@@ -820,7 +891,7 @@ void MeasurePanel::refreshPins() {
         const auto value = mainValue(pin.result);
         const bool local = document_->recovery && pin.result.category != "display_approx";
         // OCCT's default annotation font may lack Chinese and degree symbols.
-        pin.label = id + (local ? "Local  " : "") +
+        pin.label = id + (local ? "Local  " : "") + (document_->hasSldprtIndex() ? annotationPrefix(pin.result) : QString{}) +
                     QString(value).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
         pin.axisLabels = components(pin.result);
         auto* item = pinList_->item(i);
@@ -880,13 +951,13 @@ QString MeasurePanel::mainValue(const Measurement& m) const {
         const auto value = tr("%1 × %2 × %3 mm").arg(number(b.span(0)), number(b.span(1)), number(b.span(2)));
         return m.category.endsWith("_approx") ? "≈ " + value : value;
     }
-    return number(m.value) + (m.mode == Mode::PlaneAngle ? "°" : " mm");
+    return number(m.value) + (m.angular() ? "°" : " mm");
 }
 
 std::array<QString, 3> MeasurePanel::components(const Measurement& m) const {
     // Display lengths along each axis. Keep signed world coordinates and B - A
     // in Measurement so exchanging anchors still moves the projection lines.
-    if (!m.ok() || (m.mode != Mode::VertexDistance
+    if (!m.ok() || (m.mode != Mode::VertexDistance && m.mode != Mode::CenterDistance
                     && m.mode != Mode::Minimum && !pointProjection(m.mode)))
         return {};
     return {tr("ΔX  %1 mm").arg(number(std::abs(m.delta[0]))),
@@ -897,8 +968,7 @@ std::array<QString, 3> MeasurePanel::components(const Measurement& m) const {
 QVector<Pinned> MeasurePanel::annotations() const {
     auto shown = pins_;
     if (active_ && !isGuide(building_) && document_ && result_.ok() && result_.generation == document_->generation) {
-        const auto prefix = result_.mode == Mode::EdgeLength ? "L  "
-                          : result_.mode == Mode::PlaneAngle || result_.mode == Mode::Bounds ? "" : "D  ";
+        const auto prefix = annotationPrefix(result_);
         const auto local = document_->recovery && result_.category != "display_approx" ? QStringLiteral("Local  ") : QString{};
         const auto label = local + prefix + mainValue(result_).replace("°", " deg").replace(" × ", "x").replace("≈", "~");
         shown.prepend(Pinned{0, result_, {}, label, true, components(result_)});
@@ -911,6 +981,13 @@ bool MeasurePanel::reverseFoot() const {
 }
 
 QString MeasurePanel::extraValue(const Measurement& m) const {
+    if (m.mode == Mode::SurfaceInfo) {
+        if (m.angular()) return tr("圆锥半角 %1°    顶角 %2°").arg(number(m.semiAngle),number(2.*m.semiAngle));
+        if (std::isfinite(m.majorRadius)) return tr("小半径 %1 mm    主半径 %2 mm").arg(number(m.radius),number(m.majorRadius));
+        return tr("R %1 mm    Ø %2 mm").arg(number(m.radius),number(2.*m.radius));
+    }
+    if (m.mode == Mode::ArcLength)
+        return tr("R %1 mm    圆心角 %2°").arg(number(m.radius),number(m.sweep));
     QStringList circles;
     const auto add = [&](QString letter, double diameter) {
         if (std::isfinite(diameter))
@@ -934,11 +1011,11 @@ QString MeasurePanel::details(const Measurement& m, bool reverseFoot) const {
     if (pointProjection(m.mode)) {
         lines << tr("测量点   %1").arg(point(reverseFoot ? m.b : m.a))
               << tr("垂足   %1").arg(point(reverseFoot ? m.a : m.b));
-    } else if (m.mode == Mode::VertexDistance) {
+    } else if (m.mode == Mode::VertexDistance || m.mode == Mode::CenterDistance) {
         lines << tr("A   %1\nB   %2").arg(point(m.a), point(m.b));
     } else if (m.mode == Mode::Bounds) {
         lines << tr("最小点   %1\n最大点   %2").arg(point(m.a), point(m.b));
-    } else if (m.mode == Mode::Minimum) {
+    } else if (m.mode == Mode::Minimum || m.mode == Mode::AxisDistance) {
         lines << tr("见证点 A   %1\n见证点 B   %2").arg(point(m.a), point(m.b));
     }
     const auto source = m.category == "analytic" ? tr("解析几何")
@@ -957,7 +1034,7 @@ QString MeasurePanel::resultText() const {
 void MeasurePanel::render() {
     const bool building = isGuide(building_);
     back_->setVisible(mode() != Mode::Bounds || building);
-    swap_->setVisible(mode() != Mode::Bounds && mode() != Mode::EdgeLength);
+    swap_->setVisible(mode() != Mode::Bounds && !singleInput(mode()));
     back_->setEnabled(!clipped_ && (first_.node >= 0 || building));
     swap_->setEnabled(!clipped_ && !building && second_.node >= 0 && result_.ok());
     pin_->setEnabled(result_.ok() && !building);
@@ -984,7 +1061,8 @@ void MeasurePanel::render() {
         };
         describe("A   ", first_);
         describe("B   ", second_);
-        prompt = tr("选取 %1 · %2").arg(first_.node < 0 ? "A" : "B", pickName());
+        prompt = singleInput(mode()) ? tr("选取%1").arg(pickName())
+                                     : tr("选取 %1 · %2").arg(first_.node < 0 ? "A" : "B", pickName());
         if (first_.valid() && !result_.ok()) {
             if (first_.snap==SnapKind::CircleCenter) {
                 if (const auto r = circleRadius(first_.shape))
@@ -994,7 +1072,7 @@ void MeasurePanel::render() {
         if (result_.ok()) {
             const auto extra = extraValue(result_);
             prompt = extra.isEmpty() ? result_.note : extra;
-            if (!extra.isEmpty() && !document_->complete)
+            if (!extra.isEmpty() && (!document_->complete || mode()==Mode::SurfaceInfo || mode()==Mode::ArcLength))
                 prompt += "    " + result_.note;
         }
     }

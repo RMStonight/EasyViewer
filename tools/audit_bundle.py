@@ -65,9 +65,15 @@ def inspect_macho(path):
     return item
 
 
+PRIVATE_SUFFIXES = {".evstep", ".evxt", ".step", ".stp", ".x_t", ".x_b", ".iges", ".igs", ".stl", ".glb",
+                    ".sldprt", ".sldasm", ".slddrw", ".brep", ".log", ".jsonl", ".key", ".pem", ".pfx"}
+
+
 def binaries(app):
     files = []
     for path in sorted(app.rglob("*")):
+        if path.suffix.lower() in PRIVATE_SUFFIXES:
+            raise ValueError("应用中含有模型、缓存、日志或密钥文件")
         if path.is_symlink():
             if os.path.isabs(os.readlink(path)) or not path.resolve(strict=True).is_relative_to(app):
                 raise ValueError(f"包外链接 {path.relative_to(app)}")
@@ -83,7 +89,7 @@ def version(value):
     return tuple(int(i) for i in (value.split(".") + ["0", "0"])[:3])
 
 
-def app_info(contents, minimum):
+def app_info(contents, minimum, *, sldprt=None):
     metadata = plistlib.loads((contents / "Info.plist").read_bytes())
     names = ("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName")
     if any(metadata.get(key) != EXE for key in names) or metadata.get("CFBundleIdentifier") != "com.easyviewer.app":
@@ -104,7 +110,13 @@ def app_info(contents, minimum):
         if entry.get("CFBundleTypeRole") != "Viewer" or entry.get("LSHandlerRank") != "Alternate":
             raise ValueError("文件类型应为备用查看器")
         extensions.update(ext.lower() for ext in entry.get("CFBundleTypeExtensions", []))
-    if extensions != {"step", "stp", "iges", "igs", "stl", "glb", "x_t"}:
+    expected = {"step", "stp", "iges", "igs", "stl", "glb", "x_t"}
+    enabled = metadata.get("EasyViewerSLDPRT", False)
+    if not isinstance(enabled, bool) or (sldprt is not None and enabled != sldprt):
+        raise ValueError("SLDPRT 声明与构建选项不一致")
+    if enabled:
+        expected.add("sldprt")
+    if extensions != expected:
         raise ValueError("Info.plist 的文件后缀与支持范围不符")
     return dict(bundle=metadata["CFBundleIdentifier"], version=metadata["CFBundleShortVersionString"],
                 declared_minimum=target, linked_minimum=minimum, icon=icon, document_types=types)

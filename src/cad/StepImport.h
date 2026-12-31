@@ -2,6 +2,7 @@
 
 #include "core/ImportResult.h"
 #include "core/ImportBudget.h"
+#include "cad/SldprtTypes.h"
 
 #include <QMap>
 #include <QStringList>
@@ -142,14 +143,22 @@ struct Document {
     qint64 displayFaceCount = 0;
     qint64 displayTriangleCount = 0;
     QString sourceFormat = QStringLiteral("STEP");
+    std::optional<rcv::sldprt::Info> sldprt;
+    bool hasSldprtIndex() const {
+        return sldprt && sldprt->index && sourceFormat == "SLDPRT" && sourceUnit == "m"
+            && internalUnit == "mm";
+    }
+    // Presentation and GLB export still use only the saved triangles. The
+    // independently validated native features have a separate permission.
     bool meshOnly() const {
-        return sourceFormat.compare("STL", Qt::CaseInsensitive) == 0
+        return sldprt.has_value() || sourceFormat.compare("SLDPRT", Qt::CaseInsensitive) == 0
+            || sourceFormat.compare("STL", Qt::CaseInsensitive) == 0
             || sourceFormat.compare("GLB", Qt::CaseInsensitive) == 0;
     }
     QString internalUnit = QStringLiteral("mm");
     bool canMeasure() const {
         return internalUnit == "mm" && !sourceUnit.trimmed().isEmpty()
-            && (complete || (partialMeasurement && !meshOnly()));
+            && (complete || hasSldprtIndex() || (partialMeasurement && !meshOnly()));
     }
     // STEP only. A missing permission set on a damaged recovery leaf is not
     // evidence that the geometry is original. Parent rows contain no shape.

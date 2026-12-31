@@ -17,8 +17,10 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    ${RCV_SLDPRT_FEATURE}
     <key>CFBundleDocumentTypes</key>
     <array>
+        ${RCV_SLDPRT_DOCUMENT_TYPE}
         <dict>
             <key>CFBundleTypeName</key><string>STEP</string>
             <key>CFBundleTypeExtensions</key><array><string>step</string><string>stp</string></array>

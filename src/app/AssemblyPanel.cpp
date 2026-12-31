@@ -131,7 +131,12 @@ public:
         case Qt::CheckStateRole: return state.row(i).check;
         case Qt::ToolTipRole: {
             QString access;
-            if (document->recovery && !node.shape.IsNull()) {
+            if (document->sldprt) {
+                access = document->hasSldprtIndex() ? tr("<br>仅可精测已核验的局部解析几何。")
+                    : node.geometryOmitted ? tr("<br>含空面，只显示有网格的部分。")
+                    : document->complete ? tr("<br>保存的网格，仅支持近似包围盒。")
+                    : tr("<br>模型含缺失网格，仅供预览。");
+            } else if (document->recovery && !node.shape.IsNull()) {
                 switch (document->stepAccess(node)) {
                 case StepAccess::Full: access = tr("<br>可在原始几何上精确测量。"); break;
                 case StepAccess::Local: access = tr("<br>仅已核验的局部几何可测，无法测量此项的整体外形。"); break;
@@ -145,7 +150,7 @@ public:
         case Qt::DisplayRole:
             return (document->recovery && !node.shape.IsNull() && document->stepAccess(node) == StepAccess::Preview
                     ? tr("[仅预览] ") : node.geometryOmitted
-                    ? (document->sourceFormat == "X_T" ? tr("[部分还原] ") : tr("[缺失几何] ")) : QString{})
+                    ? (document->sldprt ? tr("[含空面] ") : document->sourceFormat == "X_T" ? tr("[部分还原] ") : tr("[缺失几何] ")) : QString{})
                 + node.name + "  #" + QString::number(i + 1)
                 + (state.transparent().contains(i) ? tr("  ·  65% 透明") : QString{});
         default: return {};
@@ -255,6 +260,13 @@ void AssemblyPanel::setDocument(DocumentPtr document) {
     search_->clear();
     model_->reset(std::move(document));
     tree_->expandToDepth(0);
+    updateDetails();
+}
+
+void AssemblyPanel::adoptSldprtIndex(DocumentPtr document) {
+    if (!model_->document || !document || !document->hasSldprtIndex() ||
+        model_->document->generation != document->generation || model_->document->nodes.size()!=document->nodes.size()) return;
+    model_->document = std::move(document);
     updateDetails();
 }
 

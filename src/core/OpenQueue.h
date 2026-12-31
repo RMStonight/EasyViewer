@@ -11,7 +11,7 @@
 
 namespace rcv {
 
-// Call from the owning (UI) thread. Only Loader runs in the background.
+// Call from the owning (UI) thread. Loader and follow-up work run serially.
 // Its cancellation/progress callbacks are valid for the duration of the call.
 class OpenQueue final : public QObject {
     Q_OBJECT
@@ -26,6 +26,9 @@ public:
 
     // A per-request reader captures options such as a confirmed STL unit.
     quint64 open(const QString& path, Loader reader = {}); // Returns 0 after shutdown.
+    // Low priority enrichment of a published document. Its owner supplies
+    // independent cancellation and must discard obsolete completions.
+    void refine(std::function<ImportResult()> compute, std::function<void(ImportResult)> deliver);
     void cancel();
     void shutdown();
     ImportError lastError() const { return lastError_; }

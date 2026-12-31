@@ -17,6 +17,10 @@ for field in CFBundleVersion CFBundleShortVersionString; do
 done
 output=${2:-build}
 if [[ $mode == release ]]; then
+    if ! grep -Eiq '^RCV_ENABLE_SLDPRT:BOOL=(ON|YES|1|TRUE|Y)$' "$build/CMakeCache.txt"; then
+        echo "发布包需要包含 SLDPRT。请使用 release 预设重新编译。" >&2
+        exit 1
+    fi
     stage="$output/EasyViewer-$version-macOS-arm64"
     archive="EasyViewer-$version-macOS-arm64.zip"
     output="$output/publish-v$version"
@@ -35,8 +39,30 @@ ditto -c -k --norsrc --keepParent "$stage" "$output/$archive"
 python3 -B - "$output/$archive" "${stage##*/}" <<'PY'
 from pathlib import Path
 from subprocess import run
+from copy import copy
+from zipfile import ZipFile
 import sys
 from tempfile import TemporaryDirectory
+
+# ditto may emit UTF-8 bytes without the ZIP language flag. Preserve
+# the Mach-O files, symlinks and Unix attributes when fixing those names.
+archive = Path(sys.argv[1])
+with TemporaryDirectory(dir=archive.parent) as staging:
+    updated = Path(staging) / archive.name
+    with ZipFile(archive) as original:
+        entries = original.infolist()
+        if any(not item.filename.isascii() and not item.flag_bits & 0x800 for item in entries):
+            with ZipFile(updated, "x") as target:
+                for item in entries:
+                    info = copy(item)
+                    if not item.flag_bits & 0x800:
+                        info.filename = item.filename.encode("cp437").decode("utf-8")
+                    target.writestr(info, original.read(item))
+    if updated.exists():
+        updated.replace(archive)
+with ZipFile(archive) as package:
+    for name in ("README_使用说明.md", "验收摘要.md"):
+        package.getinfo(f"{sys.argv[2]}/{name}")
 
 with TemporaryDirectory(prefix="easyviewer-verify-") as temp:
     run(["ditto", "-x", "-k", sys.argv[1], temp], check=True)

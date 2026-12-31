@@ -193,8 +193,17 @@ public:
         if (progress)
             progress("读取 GLB 几何…");
         buildScene(root);
-        if (!doc.complete)
+        if (!doc.complete) {
             doc.warnings << "此 GLB 由部分模型导出，不包含缺失几何。整模外形和剖切已停用。";
+            const auto summary = asset.value("extras").toObject().value("easyViewerSldprt").toObject();
+            const int empty = summary.value("emptyBodies").toInt(-1);
+            const int mixed = summary.value("mixedBodies").toInt(-1);
+            const int faces = summary.value("emptyFaces").toInt(-1);
+            if (empty >= 0 && mixed >= 0 && qint64(empty) + mixed > 0 &&
+                qint64(empty) + mixed <= faces && faces <= 500000)
+                doc.warnings << QStringLiteral("导出时记录的 SLDPRT 缺失范围为 %1 个空显示体、%2 个含空面的显示体，共 %3 个空面。")
+                                    .arg(empty).arg(mixed).arg(faces);
+        }
         check();
     }
 

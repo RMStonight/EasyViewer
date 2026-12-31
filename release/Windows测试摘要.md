@@ -1,4 +1,19 @@
-# EasyViewer 1.1.1 · Windows 11 x64 测试摘要
+# EasyViewer 1.2.0 · Windows 11 x64 测试摘要
+
+2026 年 12 月 31 日 · [逐件实测与复跑命令](EasyViewer-1.2.0-Windows-x64-tests.md) · [构建说明](../docs/21-windows-101.md)
+
+## 根目录复建
+
+使用 VS 2022 MSVC 19.43、Qt 6.12.0、原版 OCCT 7.9.3、oneTBB 2022.2.0、FreeType 2.15.0 和 zlib 1.3.2，在空的 build/win11 下构建 x64 Release。RCV_ENABLE_SLDPRT 和 RCV_GUI_TESTS 均已开启。
+
+- CTest 48 项非图形与 4 项图形全部通过。QtTest 的 SLDPRT 窗口、视口、遮挡、预览分别为 6、40、5、6 项，无失败和跳过。GLB 导出及 PNG 内 3 个 NTFS 符号链接子项因权限不足跳过。编译器在测试代码及 Qt 头文件中的警告与交接构建相同。
+- M2、M3、M4、M6、M7 分别通过 7、19、34、50、50 项，五份 JSON 均与交接构建逐字节一致。F02 窗口 GLB 独立回读通过。轴承装配、孔距、剖切及 F01 恢复标注截图与交接构建相同。复建暂存目录 148 个文件校验通过，原成品 169 个文件校验和系统 PATH 启动复验通过。
+- 复建 EXE 的文件和产品版本均为 1.2.0。与已交付 EXE 相比，.text、.rsrc、.pdata、.reloc 逐字节一致，时间戳及 .rdata、.data 有差异，整文件哈希不同。保留已实测的原始免安装 ZIP，SHA-256 为 `ad864aa24f22210a3d51c344a0e8f96c551bf59eeecf37c7f12882101b59879b`。
+- 交接构建已经用 5 份指定原件完成 120 次点击测量、180 次视图检查和 1,071,709 次原始几何量值复算。根目录复建使用合成样件，未重复统计原件结果。Windows 主程序未签名，独立干净机、物理跨屏和同配置源 CAD 对照未测。
+
+---
+
+# 历史记录 · EasyViewer 1.1.1 · Windows 11 x64 测试摘要
 
 2026 年 12 月 30 日。Windows 构建端在 Windows 11 x64、Ryzen 7 7730U 上验证。使用 MSVC 19.43、Qt 6.12.0、原版 OCCT 7.9.3、oneTBB 2022.2.0 和 FreeType 2.15.0。Qt 头文件有 C4702 警告。
 

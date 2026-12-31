@@ -49,6 +49,8 @@ private:
     std::shared_ptr<ModelWindows> windows_;
     QMenu* windowMenu_;
     QAction* showWindow_;
+    QAction* edges_;
+    std::optional<bool> previousEdges_;
     AssemblyPanel* assembly_;
     QStackedWidget* trees_;
     AssemblyPanel* previewPanel_ = nullptr;
@@ -80,6 +82,11 @@ private:
     QAction *glb_, *screenshot_, *reload_, *changeXtUnit_;
     QAction* stepStats_;
     qint64 submitNs_ = 0, firstFrameNs_ = 0, treeSetupNs_ = 0;
+#ifdef RCV_ENABLE_SLDPRT
+    std::shared_ptr<std::atomic_bool> sldStop_;
+    qint64 sldReadyNs_ = 0;
+    void finishSldprt(ImportResult result, const QElapsedTimer& timer);
+#endif
     void showStepStats();
     QProgressBar* progress_;
     QPushButton *cancel_, *warnings_, *failures_, *xtUnitButton_;

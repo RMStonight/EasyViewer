@@ -21,7 +21,8 @@
       "inherits": "dev",
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "RCV_ENABLE_SLDPRT": "ON"
       }
     },
     {
@@ -37,6 +38,7 @@
       "binaryDir": "${sourceDir}/build/win11",
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Release",
+        "RCV_ENABLE_SLDPRT": "ON",
         "BUILD_TESTING": "ON"
       }
     }

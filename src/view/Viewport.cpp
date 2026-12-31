@@ -1,6 +1,10 @@
 #include "view/Viewport.h"
 #include "view/MeasurementVisibility.h"
 #include "view/PickIndex.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "view/SldprtPick.h"
+#include "cad/SldprtIndex.h"
+#endif
 #include "view/PinLayer.h"
 #include "view/GizmoLayer.h"
 #include "view/PreviewLayer.h"
@@ -84,7 +88,7 @@ struct Viewport::Scene {
     Handle(Graphic3d_ClipPlane) plane;
     PinLayer pinLayer;
     GizmoLayer gizmo;
-    bool staticAxis = true, layerFailed = false;
+    bool staticAxis = false, layerFailed = false;
     QVector<Pinned> pins;
     InputAnchors inputAnchors;
     QVector<GuideMarker> guides;
@@ -109,11 +113,75 @@ struct Viewport::Scene {
     };
     std::optional<Preview> preview;
 
+    Object highlight(const Entity& item, const Quantity_Color& color, bool depthTest) {
+        Handle(AIS_Shape) mark = new AIS_Shape(item.shape);
+        const auto& style = mark->Attributes();
+        style->SetAutoTriangulation(false);
+        mark->SetOwner(objects.at(item.node));
+        mark->SetColor(color);
+        const bool face = item.shape.ShapeType() == TopAbs_FACE;
+        if (face) {
+            // Reuse the trimmed face mesh, including holes. Top inherits the
+            // model depth buffer so a face behind another part stays hidden.
+            mark->SetZLayer(Graphic3d_ZLayerId_Top);
+            style->SetShadingModel(Graphic3d_TypeOfShadingModel_Unlit, true);
+            mark->SetTransparency(faceHighlightTransparency);
+            mark->SetPolygonOffsets(Aspect_POM_Fill, 0.f, -1.f);
+            style->SetFaceBoundaryDraw(true);
+            style->SetFaceBoundaryAspect(new Prs3d_LineAspect(color, Aspect_TOL_SOLID, 3.));
+        } else {
+            mark->SetWidth(3.);
+            mark->SetZLayer(depthTest ? Graphic3d_ZLayerId_Top : Graphic3d_ZLayerId_Topmost);
+            style->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_O_PLUS,color,6.));
+        }
+        context->Display(mark, face ? AIS_Shaded : AIS_WireFrame, -1, false);
+        // AIS_Shape falls back to wireframe when marked infinite during Compute.
+        mark->SetInfiniteState(true);
+        return mark;
+    }
+
+#ifdef RCV_ENABLE_SLDPRT
+    Entity sldHover;
+    Object sldMark;
+    std::array<Entity,2> sldInputs;
+
+    void syncSldMark(const Document& doc) {
+        // Keep the A/B colours on selected geometry. PinLayer draws points.
+        const bool show = sldHover.valid() && sldHover.shape.ShapeType() != TopAbs_VERTEX &&
+            !sldHover.isMidpoint() && !sldprt::sameSource(sldHover,sldInputs[0]) &&
+            !sldprt::sameSource(sldHover,sldInputs[1]);
+        if (show && !sldMark) {
+            Entity item = sldHover;
+            item.shape = sldprt::highlightShape(doc,item);
+            if (!item.shape.IsNull()) sldMark = highlight(item,rgb(.0,.78,.96),true);
+        } else if (!show && sldMark) {
+            context->Remove(sldMark,false);
+            sldMark.Nullify();
+        }
+    }
+#endif
+    bool hasDetected() const {
+#ifdef RCV_ENABLE_SLDPRT
+        if (sldHover.valid()) return true;
+#endif
+        return context->HasDetected();
+    }
+    void clearDetected() {
+#ifdef RCV_ENABLE_SLDPRT
+        sldHover = {};
+        if (sldMark) {
+            context->Remove(sldMark,false);
+            sldMark.Nullify();
+        }
+#endif
+        context->ClearDetected(false);
+    }
+
     // Preserve selection owners, isolation and measurements for cancellation.
     // View affinity affects drawing only, so all input paths also check preview.
     void displayCommitted(bool show) {
         if (!show) {
-            context->ClearDetected(false);
+            clearDetected();
             if (context->NbSelected()) context->UnhilightSelected(false);
             pinLayer.clear(context);
             if (plane) view->RemoveClipPlane(plane);
@@ -159,7 +227,6 @@ struct Viewport::Scene {
         view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
         view->SetBackgroundColor(rgb(.935, .945, .96));
         view->ZBufferTriedronSetup(axisColors[0], axisColors[1], axisColors[2], .60);
-        view->TriedronDisplay(Aspect_TOTP_RIGHT_LOWER, rgb(.15,.19,.25), .14, V3d_ZBUFFER);
         context = new ViewContext(viewer);
         context->SetAutoActivateSelection(false);
         context->DefaultDrawer()->SetAutoTriangulation(false);
@@ -254,7 +321,7 @@ struct Viewport::Scene {
             context->Load(objects.at(i), pickMode(type, snap));
         }
         context->Activate(objects.at(i), pickMode(type, snap));
-        if (snap == SnapKind::Auto) {
+        if (type == TopAbs_VERTEX && snap == SnapKind::Auto) {
             context->Activate(objects.at(i), extremaMode);
             context->Activate(objects.at(i), pickMode(TopAbs_EDGE));
         }
@@ -327,6 +394,12 @@ struct Viewport::Scene {
                 markers.guides.append({*g,snap,0});
         }
         if (type == TopAbs_VERTEX) {
+#ifdef RCV_ENABLE_SLDPRT
+            if (sldHover.valid()) {
+                if (auto point = snappedPoint(sldHover))
+                    markers.hover = InputAnchor{*point,sldHover.snap};
+            }
+#endif
             const auto& detected = context->DetectedOwner();
             if (auto hover = Handle(SnapOwner)::DownCast(detected); hover && !hover->IsSelected())
                 markers.hover = hover->anchor;
@@ -698,7 +771,7 @@ bool Viewport::setDocument(DocumentPtr doc) {
     scene_->pins.clear();
     setClip();
     showInputs({},{});
-    ctx->ClearDetected(false);
+    scene_->clearDetected();
     ctx->ClearSelected(false);
     for (const auto& obj : scene_->objects) if (obj) ctx->Remove(obj, false);
     scene_->visibility.Nullify();
@@ -733,6 +806,20 @@ bool Viewport::setDocument(DocumentPtr doc) {
     emit selectionChanged();
     return true;
 }
+
+#ifdef RCV_ENABLE_SLDPRT
+void Viewport::adoptSldprtIndex(DocumentPtr doc) {
+    // Publishing the worker's immutable index must not reset the camera,
+    // interrupt a drag, register selectors or replace displayed objects.
+    if (stopped_ || !doc || !doc->hasSldprtIndex() || !document_ || !document_->sldprt ||
+        doc->generation != document_->generation || doc->nodes.size() != document_->nodes.size() ||
+        doc->sldprt->source.digest != document_->sldprt->source.digest ||
+        doc->sldprt->index->nodes.size() != doc->nodes.size()) return;
+    for (int i=0; i<doc->nodes.size(); ++i)
+        if (!doc->nodes[i].shape.IsEqual(document_->nodes[i].shape)) return;
+    document_ = std::move(doc);
+}
+#endif
 
 bool Viewport::visibleModel() const {
     if (previewing()) return scene_->preview->layer.visible();
@@ -790,7 +877,8 @@ void Viewport::captureMeasurements(bool active) {
 }
 
 void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
-    if (!isGuide(snap) && (type != TopAbs_VERTEX || snap == SnapKind::Midpoint)) snap = SnapKind::Original;
+    if (!isGuide(snap) && (type != TopAbs_VERTEX ||
+        (snap == SnapKind::Midpoint && (!document_ || !document_->hasSldprtIndex())))) snap = SnapKind::Original;
     if (!ready() || previewing()) return;
     if (pickType_ == type && scene_->snap == snap) {
         if (scene_->faceUse != use) clearHover();
@@ -802,6 +890,9 @@ void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
     scene_->faceUse = use;
     clearSelection();
     scene_->setLocalHighlight(type);
+    // Indexed measurements use independent rays. Keep the whole-body
+    // selection mode intact for ordinary browsing.
+    if (document_ && document_->hasSldprtIndex()) return;
     auto& ctx = scene_->context;
     for (int i = 0; i < scene_->objects.size(); ++i) {
         const auto& obj = scene_->objects.at(i);
@@ -814,7 +905,7 @@ void Viewport::setPickType(TopAbs_ShapeEnum type, SnapKind snap, FaceUse use) {
 void Viewport::clearSelection() {
     if (!ready() || previewing()) return;
     hoverTimer_.stop();
-    scene_->context->ClearDetected(false);
+    scene_->clearDetected();
     scene_->context->ClearSelected(false);
     schedule();
     emit selectionChanged();
@@ -844,7 +935,7 @@ void Viewport::setClip(int axis, double position, bool flip) {
             plane = new Graphic3d_ClipPlane(equation);
             plane->SetCapping(false);
             scene_->view->AddClipPlane(plane);
-            scene_->context->ClearDetected(false);
+            scene_->clearDetected();
             emit hoverChanged();
         } else plane->SetEquation(equation);
     }
@@ -860,9 +951,15 @@ void Viewport::showInputs(const Entity& first, const Entity& second, const QVect
     scene_->inputs.clear();
     scene_->inputAnchors = {};
     scene_->guides.clear();
+#ifdef RCV_ENABLE_SLDPRT
+    scene_->sldInputs = {};
+#endif
     const auto eligible = [&](const Entity& e) {
         if (!document_ || e.generation != document_->generation || e.shape.IsNull()
             || !isDisplayed(e.node)) return false;
+#ifdef RCV_ENABLE_SLDPRT
+        if (document_->hasSldprtIndex()) return sldprt::owns(*document_,e);
+#endif
         if (!document_->recovery) return true;
         const auto& node = document_->nodes.at(e.node);
         return document_->stepAccess(node) != StepAccess::Preview &&
@@ -889,30 +986,15 @@ void Viewport::showInputs(const Entity& first, const Entity& second, const QVect
             }
         }
         const auto& color = inputColors[index];
-        Handle(AIS_Shape) mark = new AIS_Shape(item.shape);
-        const auto& style = mark->Attributes();
-        style->SetAutoTriangulation(false);
-        mark->SetOwner(scene_->objects.at(item.node));
-        mark->SetColor(color);
-        const bool face = item.shape.ShapeType() == TopAbs_FACE;
-        if (face) {
-            // Reuse the trimmed face mesh, including holes. Top inherits the
-            // model depth buffer so a face behind another part stays hidden.
-            mark->SetZLayer(Graphic3d_ZLayerId_Top);
-            style->SetShadingModel(Graphic3d_TypeOfShadingModel_Unlit, true);
-            mark->SetTransparency(faceHighlightTransparency);
-            mark->SetPolygonOffsets(Aspect_POM_Fill, 0.f, -1.f);
-            style->SetFaceBoundaryDraw(true);
-            style->SetFaceBoundaryAspect(new Prs3d_LineAspect(color, Aspect_TOL_SOLID, 3.));
-        } else {
-            mark->SetWidth(3.);
-            mark->SetZLayer(Graphic3d_ZLayerId_Topmost);
-            style->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_O_PLUS,color,6.));
+#ifdef RCV_ENABLE_SLDPRT
+        if (document_->hasSldprtIndex()) {
+            const auto display = sldprt::highlightShape(*document_,item);
+            if (display.IsNull()) return;
+            scene_->sldInputs[index] = item;
+            item.shape = display;
         }
-        ctx->Display(mark, face ? AIS_Shaded : AIS_WireFrame, -1, false);
-        // AIS_Shape falls back to wireframe when marked infinite during Compute.
-        mark->SetInfiniteState(true);
-        scene_->inputs.append(mark);
+#endif
+        scene_->inputs.append(scene_->highlight(item,color,document_->hasSldprtIndex()));
 
         // A vertex can terminate several straight edges. Show each incident
         // segment with a thinner, depth-tested stroke. Never infer one from
@@ -951,12 +1033,15 @@ void Viewport::showInputs(const Entity& first, const Entity& second, const QVect
     };
     show(first, 0);
     show(second, 1);
+#ifdef RCV_ENABLE_SLDPRT
+    if (document_ && document_->hasSldprtIndex()) scene_->syncSldMark(*document_);
+#endif
     if (scene_->detectedInputShape()) {
         // Keep the owner for picking but preserve the A/B colors.
         ctx->MainPrsMgr()->ClearImmediateDraw();
     } else if (wasInput) {
         // Force MoveTo to redisplay the candidate even on the very same face.
-        ctx->ClearDetected(false);
+        scene_->clearDetected();
         emit hoverChanged();
     }
     schedule();
@@ -978,12 +1063,13 @@ void Viewport::selectNodes(const QSet<int>& nodes) {
     if (!ready() || previewing()) return;
     hoverTimer_.stop();
     auto& ctx = scene_->context;
-    ctx->ClearDetected(false);
+    scene_->clearDetected();
     ctx->ClearSelected(false);
+    const auto type = document_ && document_->hasSldprtIndex() ? TopAbs_SHAPE : pickType_;
     for (int i : nodes) {
         auto obj = scene_->objects.value(i);
         if (obj && ctx->IsDisplayed(obj)) {
-            scene_->activate(i, pickType_);
+            scene_->activate(i, type);
             ctx->AddOrRemoveSelected(obj, false);
         }
     }
@@ -1003,7 +1089,8 @@ void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparen
     if (!ready() || previewing()) return;
     hoverTimer_.stop();
     auto& ctx = scene_->context;
-    ctx->ClearDetected(false);
+    scene_->clearDetected();
+    const auto type = document_ && document_->hasSldprtIndex() ? TopAbs_SHAPE : pickType_;
     for (int i = 0; i < scene_->objects.size(); ++i) {
         const auto& obj = scene_->objects.at(i);
         if (!obj) continue;
@@ -1012,8 +1099,8 @@ void Viewport::applyDisplay(const QSet<int>& hidden, const QSet<int>& transparen
             scene_->active.clearBit(i);
             ctx->Erase(obj, false);
         } else if (!hidden.contains(i) && !ctx->IsDisplayed(obj)) {
-            ctx->Display(obj, AIS_Shaded, scene_->stats.deferred ? -1 : pickMode(pickType_, scene_->snap), false);
-            if (!scene_->stats.deferred) scene_->activate(i,pickType_);
+            ctx->Display(obj, AIS_Shaded, scene_->stats.deferred ? -1 : pickMode(type, scene_->snap), false);
+            if (!scene_->stats.deferred) scene_->activate(i,type);
         }
         if (transparent.contains(i) && !obj->IsTransparent()) ctx->SetTransparency(obj, .65, false);
         else if (!transparent.contains(i) && obj->IsTransparent()) ctx->UnsetTransparency(obj, false);
@@ -1101,7 +1188,7 @@ QImage Viewport::captureFrame() {
     if (!ready() || previewing() || !isVisible() || size().isEmpty() || gestureActive()) return {};
     try {
         hoverTimer_.stop();
-        scene_->context->ClearDetected(false);
+        scene_->clearDetected();
         emit hoverChanged();
         if (resized_) render();
         if (!ready()) return {};
@@ -1115,6 +1202,9 @@ QImage Viewport::captureFrame() {
 }
 Pick Viewport::hovered() const {
     if (!ready() || previewing() || !document_) return {};
+#ifdef RCV_ENABLE_SLDPRT
+    if (measuring_ && document_->hasSldprtIndex()) return scene_->sldHover;
+#endif
     return scene_->pick(scene_->context->DetectedOwner(), document_->generation);
 }
 Pick Viewport::selected() const {
@@ -1131,6 +1221,29 @@ void Viewport::detect(QPointF p) {
     QElapsedTimer timer;
     if (!scene_->stats.firstPickNs) timer.start();
     const auto& ctx = scene_->context;
+#ifdef RCV_ENABLE_SLDPRT
+    if (measuring_ && document_->hasSldprtIndex()) {
+        double px,py,pz;
+        const auto& view = scene_->view;
+        view->Convert(x,y,px,py,pz);
+        const gp_Lin ray(gp_Pnt(px,py,pz),view->Camera()->Direction());
+        auto next = sldprt::pickFeature(*document_,scene_->pickIndex,ray,
+            std::abs(view->Convert(ctx->PixelTolerance())),pickType_,scene_->snap,scene_->faceUse,
+            [&](int i) {
+                const auto& obj = scene_->objects.at(i);
+                return obj && ctx->IsDisplayed(obj) && !obj->IsTransparent();
+            },timer.isValid() ? &scene_->stats.firstCandidates : nullptr);
+        if (!sldprt::sameHover(next,scene_->sldHover)) {
+            scene_->clearDetected();
+            scene_->sldHover = std::move(next);
+            scene_->syncSldMark(*document_);
+            schedule();
+            emit hoverChanged();
+        }
+        if (timer.isValid()) scene_->stats.firstPickNs = timer.nsecsElapsed();
+        return;
+    }
+#endif
     auto previous = ctx->DetectedOwner();
     scene_->preparePick(*document_, x, y, pickType_, measuring_);
     if (measuring_) scene_->visibility->moveTo(ctx, x, y, scene_->snap, scene_->faceUse);
@@ -1160,6 +1273,7 @@ GizmoLayout Viewport::updateGizmo(bool capture) const {
     }
     scene_->gizmo.clear(scene_->context);
     if (!scene_->staticAxis) {
+        PinLayer::waitForFonts();
         scene_->view->TriedronDisplay(Aspect_TOTP_RIGHT_LOWER, rgb(.15,.19,.25), .14, V3d_ZBUFFER);
         scene_->staticAxis = true;
     }
@@ -1235,15 +1349,15 @@ void Viewport::leaveEvent(QEvent*) {
 }
 void Viewport::clearHover() {
     hoverTimer_.stop();
-    if (!ready() || !scene_->context->HasDetected()) return;
-    scene_->context->ClearDetected(false);
+    if (!ready() || !scene_->hasDetected()) return;
+    scene_->clearDetected();
     schedule(); // A midpoint also needs its overlay removed.
     emit hoverChanged();
 }
 void Viewport::beginNavigation(bool kinetic) {
     hoverTimer_.stop();
-    if (scene_->context->HasDetected()) {
-        scene_->context->ClearDetected(false);
+    if (scene_->hasDetected()) {
+        scene_->clearDetected();
         emit hoverChanged();
     }
     if (!scene_->large && !previewing()) return;

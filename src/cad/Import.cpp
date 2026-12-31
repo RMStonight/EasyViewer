@@ -5,6 +5,9 @@
 #include "core/LocalPath.h"
 #include "cad/GlbImport.h"
 #include "cad/OtherImport.h"
+#ifdef RCV_ENABLE_SLDPRT
+#include "cad/SldprtImport.h"
+#endif
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
@@ -25,8 +28,14 @@ ImportResult importModel(const QString& path, quint64 generation,
     if (suffix == "glb") return importGlb(path,generation,cancelled,progress);
     if (suffix == "stl") return {{}, "请先选择 STL 的长度单位。", false, ImportError::UnitUnknown};
     if (suffix == "x_t") return importXt(path,generation,XtDefaultMmPerUnit,cancelled,progress);
+#ifdef RCV_ENABLE_SLDPRT
+    if (suffix == "sldprt") return importSldprt(path, generation, cancelled, progress);
+    return {{}, "暂不支持此格式。请提供 STEP、X_T、IGES、STL、自包含 GLB 或带三维网格的 SLDPRT。", false,
+            ImportError::UnsupportedFormat};
+#else
     return {{}, "暂不支持此格式。请提供 STEP、X_T、IGES、STL 或自包含 GLB。", false,
             ImportError::UnsupportedFormat};
+#endif
 }
 
 namespace {
@@ -71,6 +80,10 @@ ImportResult SessionImporter::read(const QString& path, quint64 generation,
                                    double xtMmPerUnit, const StepPreviewSink* preview) {
     const QFileInfo info(path);
     const auto suffix = info.suffix().toLower();
+#ifdef RCV_ENABLE_SLDPRT
+    // A saved display list is not a STEP or X_T cache entry.
+    if (suffix == "sldprt") return importSldprt(path, generation, cancelled, progress, policy);
+#endif
     const bool isXt = suffix == "x_t";
     if (!isXt && suffix != "step" && suffix != "stp")
         return importModel(path, generation, cancelled, progress);

@@ -45,6 +45,9 @@ struct SnapMarkers {
 // One overlay per viewport. Reproject immediately before Redraw and ToPixMap.
 class PinLayer {
 public:
+    PinLayer();
+    // The fallback OCCT trihedron draws text too. Both consumers run on the GUI thread.
+    static void waitForFonts();
     void update(const Handle(AIS_InteractiveContext)& ctx, const QVector<Pinned>& pins,
                 const InputAnchors& inputs, const SnapMarkers& markers, bool staticAxis = true);
     void clear(const Handle(AIS_InteractiveContext)& ctx);

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from audit_bundle import (EXE, PLUGINS, RESOURCES, ROOT_RPATH, app_info, audit, binaries,
+from audit_bundle import (EXE, PLUGINS, PRIVATE_SUFFIXES, RESOURCES, ROOT_RPATH, app_info, audit, binaries,
                           inspect_macho, run, system_library)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -184,15 +184,18 @@ def bundle(build, dest, documents):
         raise ValueError("请指定尚不存在且位于源 app 之外的暂存目录")
     if source.is_symlink() or not source.is_dir() or any(p.is_symlink() for p in source.rglob("*")):
         raise ValueError("需要未部署且不含符号链接的 Release 源 app")
-    app_info(source / "Contents", inspect_macho(source / "Contents/MacOS" / EXE)["minimum"])
+    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
+    enabled = cache.get("RCV_ENABLE_SLDPRT", "OFF").upper() in {"ON", "1", "TRUE", "YES", "Y"}
+    app_info(source / "Contents", inspect_macho(source / "Contents/MacOS" / EXE)["minimum"], sldprt=enabled)
     reserved = {source.name, "SHA256SUMS", "licenses", "audit.json", "macdeployqt.log",
                 "dependencies.json", "THIRD_PARTY_NOTICES.md"}
     names = {name.casefold() for name in reserved}
     for doc in documents:
+        if doc.suffix.lower() in PRIVATE_SUFFIXES:
+            raise ValueError("不能随包分发模型、缓存、日志或密钥文件")
         if doc.is_symlink() or not doc.is_file() or not doc.name.isprintable() or doc.name.casefold() in names:
             raise ValueError(f"文档不存在、名称冲突或非常规文件 {doc.name}")
         names.add(doc.name.casefold())
-    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     if cache.get("CMAKE_BUILD_TYPE") != "Release":
         raise ValueError("请使用单独配置的 Release 构建目录")
     qt = Path(cache["Qt6_DIR"]).resolve(strict=True).parents[2]

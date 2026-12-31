@@ -144,6 +144,39 @@ void testTransactions() {
     check(!wrongThread && !loadedOnOwner, "incorrect callback or loader thread");
 }
 
+void testRefinement() {
+    const auto* owner = QThread::currentThread();
+    QSemaphore entered, resume;
+    std::atomic_bool inWorker{false}, overlap{false};
+    OpenQueue queue([&](const QString&, quint64 id, const auto&, const auto&) -> ImportResult {
+        overlap = inWorker.load();
+        return {std::make_shared<Document>(id),{}};
+    });
+    int delivered = 0;
+    bool valid = false;
+    queue.refine([&] {
+        inWorker = QThread::currentThread() != owner;
+        entered.release();
+        const bool ok = resume.tryAcquire(1,5000) && inWorker;
+        inWorker = false;
+        return ImportResult{ok ? std::make_shared<Document>(17) : nullptr,{}};
+    },[&](ImportResult result) {
+        valid = QThread::currentThread() == owner && result.document && result.document->generation == 17;
+        ++delivered;
+    });
+    check(entered.tryAcquire(1,5000) && !queue.busy(),"refinement blocked published model");
+    queue.open("next");
+    resume.release();
+    waitForIdle(queue);
+    check(!overlap && valid && delivered==1,"refinement thread or publication");
+    queue.refine([]() -> ImportResult { throw std::runtime_error("private details"); },
+                 [&](ImportResult){ ++delivered; });
+    queue.shutdown();
+    queue.refine([] { return ImportResult{}; },[&](ImportResult){ ++delivered; });
+    QCoreApplication::processEvents();
+    check(delivered==1,"late refinement survived shutdown");
+}
+
 void testShutdown(bool explicitShutdown) {
     QSemaphore entered;
     std::atomic<bool> stopped{false};
@@ -180,6 +213,7 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
         testTransactions();
+        testRefinement();
         testShutdown(true);
         testShutdown(false);
         std::cout << "Passed serial loads, cancellation, late results, failure, shutdown\n";
